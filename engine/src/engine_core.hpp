@@ -14,6 +14,7 @@
 #pragma once
 
 #include <array>
+#include <cmath>
 #include <vector>
 
 #include "MacMeeterEngine.h"
@@ -40,16 +41,19 @@ public:
                    const std::array<PortConfig, MM_NUM_STRIPS>& inputs,
                    const std::array<PortConfig, MM_NUM_OUTPUTS>& outputs);
 
+    // hostSeconds: host time of the calling device's IO callback. A ring starts only once
+    // the devices on both of its sides run at their nominal rate (RateWatch). NaN: unknown.
+
     // Input device thread (non-direct strips only). Stereo, device rate.
-    void pushInput(int strip, const float* stereo, int frames);
+    void pushInput(int strip, const float* stereo, int frames, double hostSeconds = NAN);
 
     // Master device thread. direct[s] is stereo input for strips on the master
     // device (null otherwise). Afterwards bus(MM_BUS_A / MM_BUS_B) holds this cycle's mix.
-    void renderMaster(int frames, const float* const direct[MM_NUM_STRIPS]);
+    void renderMaster(int frames, const float* const direct[MM_NUM_STRIPS], double hostSeconds = NAN);
     const float* bus(int b) const { return busBuf_[size_t(b)].data(); }
 
     // Output device thread (non-direct outputs only). Stereo, device rate.
-    void pullOutput(int output, float* stereo, int frames);
+    void pullOutput(int output, float* stereo, int frames, double hostSeconds = NAN);
 
     static int busForOutput(int output) { return output == MM_OUT_B1 ? MM_BUS_B : MM_BUS_A; }
     unsigned underruns() const;
@@ -60,6 +64,7 @@ private:
         PortConfig cfg;
         StereoRing ring;
         DriftReader reader;
+        RateWatch watch;  // the device on the other side of the ring from the master
     };
 
     Mixer mixer_;
@@ -68,6 +73,7 @@ private:
     std::array<std::vector<float>, MM_NUM_STRIPS> stripBuf_;
     std::array<std::vector<float>, MM_NUM_BUSES> busBuf_;
     int maxFrames_ = 0;
+    RateWatch masterWatch_;
 };
 
 }  // namespace mm

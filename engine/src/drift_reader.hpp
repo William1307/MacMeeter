@@ -17,6 +17,49 @@
 
 namespace mm {
 
+// Watches when a device's IO callbacks really happen. After every start the HAL runs the
+// hidden virtual devices at the wrong rate for about a second, up to ~60 ms ahead, then
+// pauses to catch up (docs/architecture.md, Clocking); a ring started in that window is
+// drained by the pause. settled() turns true once the device delivered its nominal rate
+// (within 0.5 %) over a 0.2 s block, or after 3 s at most, and then stays true.
+class RateWatch {
+public:
+    // Not real-time safe. Call while the device's thread is not running.
+    void reset(double nominalRate) {
+        rate_ = nominalRate;
+        startT_ = blockT_ = NAN;
+        blockFrames_ = 0;
+        settled_.store(false);
+    }
+
+    // The device's IO thread, once per callback. seconds: host time of the callback;
+    // NaN means the timing is unknown, which counts as settled.
+    void tick(double seconds, int frames) {
+        if (settled_.load(std::memory_order_relaxed)) return;
+        if (std::isnan(startT_) || std::isnan(seconds)) {
+            startT_ = blockT_ = seconds;
+            if (std::isnan(seconds)) settled_.store(true, std::memory_order_relaxed);
+            return;
+        }
+        blockFrames_ += frames;  // the callbacks after blockT_ delivered these over the span
+        const double span = seconds - blockT_;
+        if (span < kBlockSeconds && seconds - startT_ < kGiveUpSeconds) return;
+        const bool nominal = std::fabs(double(blockFrames_) / span / rate_ - 1.0) < kTolerance;
+        if (nominal || seconds - startT_ >= kGiveUpSeconds) settled_.store(true, std::memory_order_relaxed);
+        blockT_ = seconds;
+        blockFrames_ = 0;
+    }
+
+    // Any thread.
+    bool settled() const { return settled_.load(std::memory_order_relaxed); }
+
+private:
+    static constexpr double kBlockSeconds = 0.2, kTolerance = 0.005, kGiveUpSeconds = 3.0;
+    double rate_ = 48000, startT_ = NAN, blockT_ = NAN;
+    long blockFrames_ = 0;
+    std::atomic<bool> settled_{false};
+};
+
 class DriftReader {
 public:
     // Not real-time safe. baseRatio = producer rate / consumer rate.
@@ -41,9 +84,10 @@ public:
         for (auto& f : h_) f[0] = f[1] = 0.0f;
     }
 
-    // Real-time safe. Produces exactly `frames` stereo frames into out.
-    void read(float* out, int frames) {
-        if (!ring_ || frames <= 0) {
+    // Real-time safe. Produces exactly `frames` stereo frames into out. Until mayStart,
+    // a reader that has not started yet outputs silence.
+    void read(float* out, int frames, bool mayStart = true) {
+        if (!ring_ || frames <= 0 || (!primed_ && !mayStart)) {
             std::fill(out, out + 2 * std::max(frames, 0), 0.0f);
             return;
         }
