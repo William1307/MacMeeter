@@ -1,14 +1,30 @@
+<div align="center">
+
+<img src="packaging/AppIcon.png" width="128" alt="MacMeeter app icon">
+
 # MacMeeter
 
 **A virtual audio mixer for macOS on Apple silicon, modelled on Voicemeeter Standard.**
 
+[![CI](https://github.com/William1307/MacMeeter/actions/workflows/ci.yml/badge.svg)](https://github.com/William1307/MacMeeter/actions/workflows/ci.yml)
+[![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue)](LICENSE)
+[![Platform: macOS 13+ · Apple silicon](https://img.shields.io/badge/macOS_13%2B-Apple_silicon-555?logo=apple)](#install)
+[![Latest release](https://img.shields.io/github/v/release/William1307/MacMeeter?include_prereleases&sort=semver)](https://github.com/William1307/MacMeeter/releases/latest)
+
+[Download](#install) · [Typical setup](#typical-setup-mic--game-audio-into-discord) · [Develop](#develop)
+
+</div>
+
+<!-- screenshot: docs/images/screenshot.png (added after the next hardware test) -->
+
 Voicemeeter is the Windows mixer that streamers, gamers and anyone on voice chat use to
 mix a microphone with system sound and send the result to Discord, OBS or Teams. It
 does not exist for the Mac. MacMeeter brings the same layout and workflow to macOS:
-3 inputs, 2 buses, 3 outputs and a pair of virtual audio devices.
+**3 inputs, 2 buses, 3 outputs** and a pair of virtual audio devices.
 
-> Status: **0.1, early.** The engine is tested; the app needs real-world testing on
-> different Macs and audio interfaces. Bug reports are welcome.
+> [!NOTE]
+> **Status: 0.1, early.** The engine is tested; the app needs real-world testing on
+> different Macs and audio interfaces. [Bug reports](https://github.com/William1307/MacMeeter/issues) are welcome.
 
 ## What it does
 
@@ -28,25 +44,29 @@ Each input strip has **A** and **B** buttons to choose which bus it goes to, plu
 Buses A and B have their own fader, meter, Mute and Mono. MacMeeter also has:
 
 - automatic restart when you plug or unplug a device
-- drift correction and sample-rate conversion between devices, so a USB mic, the built-in speakers
-  and the virtual devices can all be used together without clicks
+- drift correction and sample-rate conversion between devices, so a USB mic, the
+  built-in speakers and the virtual devices can all be used together without clicks
 - a menu bar item that keeps the mixer running when its window is closed
 - settings saved automatically, with Load / Save / Reset in the File menu
 
 ## Install
 
-1. Download the DMG from the [latest release](../../releases/latest).
+Requires an M1 or newer Mac and macOS 13 Ventura or later.
+
+1. Download the DMG from the [latest release](https://github.com/William1307/MacMeeter/releases/latest).
 2. Drag **MacMeeter** to Applications.
-3. The app is not notarized by Apple, so macOS blocks it the first time. Approve it in
-   **System Settings → Privacy & Security** ("Open Anyway"), or run:
-   ```bash
-   xattr -dr com.apple.quarantine /Applications/MacMeeter.app
-   ```
-4. Open MacMeeter and click **Install Audio Driver**. macOS asks for your password,
+3. Allow the app to open (see below).
+4. Open MacMeeter and click **Install audio driver**. macOS asks for your password,
    because the virtual devices go in `/Library/Audio/Plug-Ins/HAL`.
 5. Allow microphone access when asked.
 
-Requires an M1 or newer Mac and macOS 13 Ventura or later.
+> [!IMPORTANT]
+> The app is not notarized by Apple, so macOS blocks it the first time. Approve it in
+> **System Settings → Privacy & Security** ("Open Anyway"), or run:
+>
+> ```bash
+> xattr -dr com.apple.quarantine /Applications/MacMeeter.app
+> ```
 
 ## Typical setup (mic + game audio into Discord)
 
@@ -77,18 +97,30 @@ swift run MacMeeter
 scripts/package_macos.sh
 ```
 
-- `docs/reference.md` describes Voicemeeter Standard's behaviour, which is the
-  reference for this project, and tracks what is done.
-- `docs/architecture.md` explains the engine, clocking and real-time rules.
-- `engine/`: C++17 mixer, DSP, drift-correcting rings and the CoreAudio backend,
-  behind a small C API (`engine/include/MacMeeterEngine.h`).
-- `Sources/MacMeeter/`: the SwiftUI app.
-- `driver/`: builds the virtual devices from [BlackHole](https://github.com/ExistentialAudio/BlackHole).
+| Path | What it is |
+|---|---|
+| [`docs/reference.md`](docs/reference.md) | Voicemeeter Standard's behaviour, which is the reference for this project, and what is done |
+| [`docs/architecture.md`](docs/architecture.md) | the engine, clocking and real-time rules |
+| [`engine/`](engine) | C++17 mixer, DSP, drift-correcting rings and the CoreAudio backend, behind a small C API ([`MacMeeterEngine.h`](engine/include/MacMeeterEngine.h)) |
+| [`Sources/MacMeeter/`](Sources/MacMeeter) | the SwiftUI app |
+| [`driver/`](driver) | builds the virtual devices from [BlackHole](https://github.com/ExistentialAudio/BlackHole) |
 
 ## Uninstall
 
 Mixer menu → **Uninstall Audio Driver…**, then delete the app and
 `~/Library/Application Support/MacMeeter`.
+
+## Credits
+
+<a href="https://github.com/William1307"><img src="https://github.com/William1307.png?size=80" width="44" alt="William1307" align="left"></a>
+
+**FAUVETTE Kristofer W.** ([@William1307](https://github.com/William1307))<br>
+Author and maintainer
+
+<br clear="left">
+
+The virtual audio devices are built from [BlackHole](https://github.com/ExistentialAudio/BlackHole)
+by Existential Audio. See all [contributors](https://github.com/William1307/MacMeeter/graphs/contributors).
 
 ## License
 
