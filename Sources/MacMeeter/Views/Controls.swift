@@ -68,8 +68,12 @@ private extension View {
 // MARK: - Fader
 
 struct FaderView: View {
+    /// dB range of the fader and its printed scale. Meters use it too, so they read against the scale.
+    static let scaleRange: ClosedRange<Float> = -60...12
+    private static let trackWidth: CGFloat = 36
+
     @Binding var value: Float            // dB
-    var range: ClosedRange<Float> = -60...12
+    var range: ClosedRange<Float> = FaderView.scaleRange
     var defaultValue: Float = 0
     var height: CGFloat = Theme.faderHeight
 
@@ -105,7 +109,7 @@ struct FaderView: View {
                             .frame(width: 32, height: 20)
                             .offset(y: y(for: value, height: h) - 10)
                     }
-                    .frame(width: 36, height: h)
+                    .frame(width: Self.trackWidth, height: h)
                     // Printed scale, at the same positions the fader maps these dB values to.
                     ZStack(alignment: .topLeading) {
                         ForEach(Self.scale, id: \.db) { mark in
@@ -131,13 +135,13 @@ struct FaderView: View {
                         .onEnded { _ in dragStart = nil }
                 )
                 // Reset on the track only, so a double-click on a scale number can't jump the level.
-                .gesture(SpatialTapGesture(count: 2).onEnded { if $0.location.x <= 36 { value = defaultValue } })
+                .gesture(SpatialTapGesture(count: 2).onEnded { if $0.location.x <= Self.trackWidth { value = defaultValue } })
             }
             .frame(width: 64, height: height)
             Text(readout)
                 .font(Theme.mono)
                 .foregroundColor(Theme.text)
-                .frame(width: 36)
+                .frame(width: Self.trackWidth)
         }
         .help("Drag to change, Option-drag for fine steps, double-click for \(Int(defaultValue)) dB")
         .adjustable("Gain", value: $value, range: range, step: 1,
@@ -261,8 +265,9 @@ struct PadView: View {
 struct MeterView: View {
     var reading: MeterReading
     var height: CGFloat = Theme.faderHeight
-    static let floorDb: Float = -60
-    static let topDb: Float = 6
+    // Same dB-to-height mapping as the fader track (full height, no inset) in FaderRow.
+    static let floorDb = FaderView.scaleRange.lowerBound
+    static let topDb = FaderView.scaleRange.upperBound
 
     var body: some View {
         Canvas { ctx, size in
