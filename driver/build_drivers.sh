@@ -70,6 +70,15 @@ EOF
   { echo '#include "../macmeeter_config.h"'; cat "$tree/BlackHole/BlackHole.c"; } > "$tree/BlackHole/BlackHole.c.new"
   mv "$tree/BlackHole/BlackHole.c.new" "$tree/BlackHole/BlackHole.c"
 
+  # Both devices share one sample rate, but BlackHole asks the HAL to reconfigure only
+  # kObjectID_Device, so the HAL keeps the hidden device at the rate it had when the driver
+  # loaded (48 kHz by default). Request the change for kObjectID_Device2 too, in both rate setters.
+  local req='gPlugIn_Host->RequestDeviceConfigurationChange(gPlugIn_Host, kObjectID_Device, ChangeAction_SetSampleRate, NULL);'
+  local c="$tree/BlackHole/BlackHole.c"
+  [ "$(grep -oF "$req" "$c" | wc -l | tr -d ' ')" = 2 ] || { echo "BlackHole.c: rate-change request not found twice, patch needs updating" >&2; exit 1; }
+  sed -i '' "s/$req/& ${req/kObjectID_Device,/kObjectID_Device2,}/" "$c"
+  [ "$(grep -oF "${req/kObjectID_Device,/kObjectID_Device2,}" "$c" | wc -l | tr -d ' ')" = 2 ] || { echo "BlackHole.c: Device2 patch did not apply" >&2; exit 1; }
+
   # Each driver needs its own CFPlugIn factory UUID.
   sed -i '' "s/e395c745-4eea-4d94-bb92-46224221047c/$uuid/g" "$tree/BlackHole/BlackHole.plist"
 

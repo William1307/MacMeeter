@@ -49,6 +49,8 @@ while you hear only the system sound.
   BlackHole (GPL-3.0). Each one is a pair: a visible device for apps and a hidden
   mirror device that only the MacMeeter engine opens. v0.1 builds them as
   **2 channels** (stereo). 8 channels is planned. Status: `done` (2 ch).
+  The build script patches BlackHole so a sample-rate change also reaches the HAL for
+  the hidden device (upstream only notifies the visible one).
 - Setting *MacMeeter Input* as the macOS sound output (System Settings → Sound)
   sends all system sound into the virtual input strip.
 
