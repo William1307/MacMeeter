@@ -55,13 +55,35 @@ speakers).
 `DriftReader` resamples by `deviceRate / engineRate × (1 + adjustment)`, with 4-point
 Hermite interpolation. A PI controller sets the adjustment from the ring's smoothed
 fill level, keeping it near `producer block + consumer block + 96` frames. The
-adjustment is capped at ±0.5 %, far more than real clock drift (usually under
-±0.01 %). If a ring runs dry, the reader outputs silence until it is full again and
-counts an underrun ("dropouts" in the UI).
+adjustment is capped at ±0.5 %. Real clock drift is usually under ±0.01 % (100 ppm);
+the integral term learns drift comfortably up to about ±700 ppm, even when the reader
+only knows the nominal rates. ±1000 ppm is the limit (a producer that slow leaves only
+a few frames of margin while the integral catches up; −1500 ppm gives dropouts).
 
-The tests in `engine/tests/test_main.cpp` simulate ±200 ppm drift, 44.1 → 48 kHz and
-96 → 48 kHz for minutes of audio, and check that there are no underruns, that latency
-stays bounded and that pitch is preserved.
+A reader starts at **twice** the target fill, and older audio beyond that is dropped.
+It does the same when it restarts after an underrun, and after a consumer stall (fill
+above `3 × target + 64`). Devices do not start cleanly: the clock device (Bluetooth
+especially) often runs its first cycles back to back and then a late one, while the
+other devices have already been running. Starting at the bare target left about 2 ms
+of margin for that and cost one dropout per ring at every engine start. The
+proportional term then eases the fill down to the target over 10 to 30 s, adjusting
+pitch by at most 0.2 %, so the extra latency (one target, about 25 ms at 512 frames)
+only exists while the engine starts.
+
+During that **settling window** the integral is held, so it does not wind up on the
+cushion and undershoot the target later. The window ends when the fill is within 25 %
+of the target, or after three proportional time constants (`3 × target / (ratio ×
+Kp)` frames, about 40 s at 512 frames). The integral (the learned drift) is kept
+across restarts, and a restart never extends a window that is still open. A consumer
+that keeps stalling keeps restarting at the start cushion, so its latency stays near
+1.75 to 2 × target instead of 1 × target. If a ring runs dry anyway, the reader
+outputs silence until it is back at the start fill and counts an underrun ("dropouts"
+in the UI).
+
+The tests in `engine/tests/test_main.cpp` simulate ±200 ppm drift, ±1000 and +3000 ppm
+drift with only the nominal ratio known, 44.1 → 48 kHz and 96 → 48 kHz for minutes of
+audio, and a Bluetooth-style clock start-up. They check that there are no underruns, that
+latency stays bounded and settles on target, and that pitch is preserved.
 
 ## Real-time rules
 

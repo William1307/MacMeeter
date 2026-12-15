@@ -170,21 +170,22 @@ TEST(drift_reader_unity_ratio_passes_signal) {
 }
 
 // Simulates two free-running clocks: producer at rateP, consumer at rateC, each with
-// its own block size, for `seconds`. Returns underruns and checks the fill stays bounded.
-struct DriftResult { unsigned underruns; size_t maxFill; size_t minFillAfterWarmup; double ratio; };
+// its own block size, for `seconds`. The reader is told baseRatio (the nominal rates;
+// default: the true ratio), so with a nominal ratio the integral has to learn the drift.
+struct DriftResult { unsigned underruns; size_t maxFill; size_t minFillAfterWarmup; double ratio; double lateFill; };
 
-DriftResult simulateDrift(double rateP, double rateC, int blockP, int blockC, double seconds) {
+DriftResult simulateDrift(double rateP, double rateC, int blockP, int blockC, double seconds, double baseRatio = 0) {
     mm::StereoRing r;
     r.allocate(32768);
     mm::DriftReader rd;
     const size_t target = size_t(blockP + blockC * rateP / rateC + 96);
-    rd.prepare(&r, rateP / rateC, target, 8192);
+    rd.prepare(&r, baseRatio > 0 ? baseRatio : rateP / rateC, target, 8192);
     std::vector<float> pbuf(size_t(blockP) * 2, 0.25f), cbuf(size_t(blockC) * 2);
     double tP = 0, tC = 0;
     const double dtP = blockP / rateP, dtC = blockC / rateC;
-    DriftResult res{0, 0, size_t(-1), 0};
-    double ratioSum = 0;
-    long ratioCount = 0;
+    DriftResult res{0, 0, size_t(-1), 0, 0};
+    double ratioSum = 0, fillSum = 0;
+    long ratioCount = 0, fillCount = 0;
     while (tP < seconds || tC < seconds) {
         if (tP <= tC) { r.write(pbuf.data(), size_t(blockP)); tP += dtP; }
         else {
@@ -195,10 +196,12 @@ DriftResult simulateDrift(double rateP, double rateC, int blockP, int blockC, do
                 res.maxFill = std::max(res.maxFill, r.available());
                 res.minFillAfterWarmup = std::min(res.minFillAfterWarmup, r.available());
             }
+            if (tC > seconds - 30) { fillSum += rd.smoothedFill(); ++fillCount; }
         }
     }
     res.underruns = rd.underruns();
     res.ratio = ratioSum / double(std::max(ratioCount, 1L));  // mean over the second half
+    res.lateFill = fillSum / double(std::max(fillCount, 1L)) / double(target);  // last 30 s, 1 = on target
     return res;
 }
 
@@ -208,8 +211,25 @@ TEST(drift_reader_tracks_fast_and_slow_clocks) {
         auto res = simulateDrift(48000.0 * (1 + ppm * 1e-6), 48000.0, 512, 256, 120.0);
         CHECK(res.underruns == 0);
         CHECK(res.maxFill < 3000);
+        CHECK(res.minFillAfterWarmup >= 96);  // after a read: the jitter margin is never eaten
         CHECK_NEAR(res.ratio, 1 + ppm * 1e-6, 2e-4);  // 2e-4 = 0.35 cent, inaudible
     }
+}
+
+TEST(drift_reader_learns_large_drift_from_nominal_ratio) {
+    // Told only the nominal ratio (1.0), the integral must learn +-1000 ppm (5x the worst
+    // crystal) and bring the fill back to target, without dropouts.
+    for (double ppm : {-1000.0, 1000.0}) {
+        auto res = simulateDrift(48000.0 * (1 + ppm * 1e-6), 48000.0, 512, 256, 300.0, 1.0);
+        CHECK_NEAR(res.underruns, 0, 0);
+        CHECK_NEAR(res.lateFill, 1.0, 0.1);
+        CHECK_NEAR(res.ratio, 1 + ppm * 1e-6, 2e-4);
+    }
+    // A producer 3000 ppm fast outruns the P term and stalls the ring repeatedly at first;
+    // those restarts must not keep reopening the settling window and lock the integral out.
+    auto fast = simulateDrift(48000.0 * 1.003, 48000.0, 512, 256, 300.0, 1.0);
+    CHECK_NEAR(fast.underruns, 0, 0);
+    CHECK_NEAR(fast.lateFill, 1.0, 0.1);
 }
 
 TEST(drift_reader_converts_sample_rates) {
@@ -231,7 +251,8 @@ TEST(drift_reader_resampled_tone_keeps_pitch) {
     std::vector<float> y(size_t(48000 * 3) * 2);
     int wp = 0;
     for (int pos = 0; pos + 480 <= 48000 * 3; pos += 480) {
-        while (r.available() < 2000 && wp + 441 <= 44100 * 3) { r.write(x.data() + 2 * wp, 441); wp += 441; }
+        const size_t topUp = rd.primed() ? 1200 : 2400;  // reach the start cushion, then hold the target
+        while (r.available() < topUp && wp + 441 <= 44100 * 3) { r.write(x.data() + 2 * wp, 441); wp += 441; }
         rd.read(y.data() + 2 * pos, 480);
     }
     int crossings = 0;
@@ -365,6 +386,55 @@ TEST(engine_core_routes_through_rings) {
     CHECK(aPeak == 0.0);              // mic not on A
     CHECK_NEAR(bLevel, 0.3, 0.01);    // mic arrives on B1 through two drift readers
     CHECK(core.underruns() == 0);
+}
+
+TEST(engine_core_survives_device_startup) {
+    // The reported setup: clock = Bluetooth speaker on A1 (44.1 kHz), HW1 = built-in mic
+    // (48 kHz, own clock), virtual input and B1 on their own 44.1 kHz devices, 512 frames.
+    // The backend starts the other devices first and the clock last; Bluetooth takes a
+    // while to start, then runs its first three cycles back to back and the fourth late.
+    // Swept over the clock's phase against the other devices.
+    const double T = 512 / 44100.0;
+    const double rMic = 48000.0 * (1 + 40e-6), rVirt = 44100.0 * (1 - 30e-6), rB1 = 44100.0 * (1 + 20e-6);
+    unsigned underruns = 0;
+    long gapFrames = 0;
+    for (int phase = 0; phase < 8; ++phase) {
+        mm::EngineCore core;
+        std::array<mm::PortConfig, MM_NUM_STRIPS> in{};
+        std::array<mm::PortConfig, MM_NUM_OUTPUTS> out{};
+        in[MM_STRIP_HW1] = {true, false, 48000.0, 512};
+        in[MM_STRIP_VIRTUAL] = {true, false, 44100.0, 512};
+        out[MM_OUT_A1] = {true, true, 44100.0, 512};
+        out[MM_OUT_B1] = {true, false, 44100.0, 512};
+        core.configure(44100.0, 512, in, out);
+
+        const double start = 0.3 + phase * T / 8;
+        auto clockTime = [&](long n) { return n < 3 ? start : n == 3 ? start + 3.9 * T : start + double(n) * T; };
+        std::vector<float> src(512 * 2, 0.25f), b1(512 * 2);
+        const float* noDirect[MM_NUM_STRIPS] = {nullptr, nullptr, nullptr};
+        double tMic = 0, tVirt = 0.004, tB1 = 0.008;
+        long n = 0;
+        bool audible = false;
+        while (clockTime(n) < 60.0) {
+            const double tM = clockTime(n);
+            const double next = std::min({tMic, tVirt, tB1, tM});
+            if (next == tMic) { core.pushInput(MM_STRIP_HW1, src.data(), 512); tMic += 512 / rMic; }
+            else if (next == tVirt) { core.pushInput(MM_STRIP_VIRTUAL, src.data(), 512); tVirt += 512 / rVirt; }
+            else if (next == tM) { core.renderMaster(512, noDirect); ++n; }
+            else {
+                core.pullOutput(MM_OUT_B1, b1.data(), 512);
+                tB1 += 512 / rB1;
+                // B1 carries mic + virtual (0.5). Once it has started, any near-silent frame is a gap.
+                for (int i = 0; i < 512; ++i) {
+                    if (b1[size_t(2 * i)] > 0.4f) audible = true;
+                    else if (audible && b1[size_t(2 * i)] < 0.1f) ++gapFrames;
+                }
+            }
+        }
+        underruns += core.underruns();
+    }
+    CHECK_NEAR(underruns, 0, 0);  // prints the count on failure
+    CHECK_NEAR(gapFrames, 0, 0);
 }
 
 }  // namespace
