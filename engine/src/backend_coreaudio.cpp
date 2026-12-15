@@ -21,6 +21,8 @@
 
 namespace mm {
 
+static_assert(kAudioObjectUnknown == 0, "RoleDevices uses 0 for an absent device");
+
 namespace {
 
 // --------------------------------------------------------------- helpers ----
@@ -133,6 +135,9 @@ std::mutex g_cbMutex;
 mm_device_change_fn g_cbFn = nullptr;
 void* g_cbCtx = nullptr;
 bool g_systemListenerInstalled = false;
+// Bumped when coreaudiod restarts: every device object is rebuilt, possibly with the
+// same IDs, so the running engine's IOProcs are dead even if the UIDs look unchanged.
+std::atomic<unsigned> g_serviceRestarts{0};
 
 void notifyChange() {
     mm_device_change_fn fn;
@@ -145,7 +150,9 @@ void notifyChange() {
     if (fn) fn(ctx);
 }
 
-OSStatus systemListener(AudioObjectID, UInt32, const AudioObjectPropertyAddress*, void*) {
+OSStatus systemListener(AudioObjectID, UInt32 n, const AudioObjectPropertyAddress* addrs, void*) {
+    for (UInt32 i = 0; i < n; ++i)
+        if (addrs[i].mSelector == kAudioHardwarePropertyServiceRestarted) ++g_serviceRestarts;
     notifyChange();
     return noErr;
 }
@@ -165,6 +172,7 @@ struct Session {
     EngineCore* core = nullptr;
     std::vector<float> inScratch;
     std::vector<float> outScratch;
+    std::atomic<bool>* changed = nullptr;  // the backend's inUseChanged_
 };
 
 // Copies the first two channels of `list` into interleaved stereo. A mono device
@@ -271,10 +279,16 @@ OSStatus sessionListener(AudioObjectID dev, UInt32 n, const AudioObjectPropertyA
     for (UInt32 i = 0; i < n; ++i) {
         if (addrs[i].mSelector == kAudioDevicePropertyNominalSampleRate) {
             Float64 r = 0;
-            if (getProp(dev, kAudioDevicePropertyNominalSampleRate, r) && r != s->rate) notifyChange();
+            if (getProp(dev, kAudioDevicePropertyNominalSampleRate, r) && r != s->rate) {
+                s->changed->store(true);
+                notifyChange();
+            }
         } else if (addrs[i].mSelector == kAudioDevicePropertyDeviceIsAlive) {
             UInt32 alive = 1;
-            if (!getProp(dev, kAudioDevicePropertyDeviceIsAlive, alive) || !alive) notifyChange();
+            if (!getProp(dev, kAudioDevicePropertyDeviceIsAlive, alive) || !alive) {
+                s->changed->store(true);
+                notifyChange();
+            }
         }
     }
     return noErr;
@@ -291,18 +305,22 @@ public:
     bool start(const Routing& routing, EngineCore& core, BackendStatus& status, std::string& error) override {
         stop();
         status = BackendStatus{};
+        inUseChanged_ = false;
+        serviceRestartsAtStart_ = g_serviceRestarts;
 
-        // 1. Resolve every role to a device.
+        // 1. Resolve every role to a device, remembering which object each one was.
+        roleUids_ = {routing.inputUid[MM_STRIP_HW1], routing.inputUid[MM_STRIP_HW2], MM_VIRTUAL_INPUT_ENGINE_UID,
+                     routing.outputUid[MM_OUT_A1], routing.outputUid[MM_OUT_A2], MM_VIRTUAL_OUTPUT_ENGINE_UID};
         std::array<AudioObjectID, MM_NUM_STRIPS> inDev{};
         std::array<AudioObjectID, MM_NUM_OUTPUTS> outDev{};
-        inDev.fill(kAudioObjectUnknown);
-        outDev.fill(kAudioObjectUnknown);
-        inDev[MM_STRIP_HW1] = deviceForUid(routing.inputUid[MM_STRIP_HW1]);
-        inDev[MM_STRIP_HW2] = deviceForUid(routing.inputUid[MM_STRIP_HW2]);
-        inDev[MM_STRIP_VIRTUAL] = deviceForUid(MM_VIRTUAL_INPUT_ENGINE_UID);
-        outDev[MM_OUT_A1] = deviceForUid(routing.outputUid[MM_OUT_A1]);
-        outDev[MM_OUT_A2] = deviceForUid(routing.outputUid[MM_OUT_A2]);
-        outDev[MM_OUT_B1] = deviceForUid(MM_VIRTUAL_OUTPUT_ENGINE_UID);
+        for (size_t i = 0; i < inDev.size(); ++i) {
+            inDev[i] = deviceForUid(roleUids_[i]);
+            devAtStart_[i] = inDev[i];
+        }
+        for (size_t o = 0; o < outDev.size(); ++o) {
+            outDev[o] = deviceForUid(roleUids_[MM_NUM_STRIPS + o]);
+            devAtStart_[MM_NUM_STRIPS + o] = outDev[o];
+        }
         if (outDev[MM_OUT_A2] == outDev[MM_OUT_A1]) outDev[MM_OUT_A2] = kAudioObjectUnknown;
 
         for (auto& d : inDev)
@@ -331,6 +349,7 @@ public:
             Session& s = *sessions_.back();
             s.dev = dev;
             s.core = &core;
+            s.changed = &inUseChanged_;
             s.master = dev == clock;
             s.name = stringProp(dev, kAudioObjectPropertyName);
             return s;
@@ -438,8 +457,17 @@ public:
         sessions_.clear();
     }
 
+    bool needsRestart() const override {
+        const bool changed = inUseChanged_ || g_serviceRestarts != serviceRestartsAtStart_;
+        return mm::needsRestart(changed, roleUids_, devAtStart_, deviceForUid);
+    }
+
 private:
     std::vector<std::unique_ptr<Session>> sessions_;
+    RoleUids roleUids_;
+    RoleDevices devAtStart_{};
+    std::atomic<bool> inUseChanged_{false};  // set by sessionListener on a CoreAudio thread
+    unsigned serviceRestartsAtStart_ = 0;
 };
 
 }  // namespace
@@ -480,8 +508,10 @@ void setDeviceChangeCallback(mm_device_change_fn fn, void* context) {
     g_cbFn = fn;
     g_cbCtx = context;
     if (!g_systemListenerInstalled) {
-        auto a = addr(kAudioHardwarePropertyDevices);
-        AudioObjectAddPropertyListener(kAudioObjectSystemObject, &a, systemListener, nullptr);
+        for (auto sel : {kAudioHardwarePropertyDevices, kAudioHardwarePropertyServiceRestarted}) {
+            auto a = addr(sel);
+            AudioObjectAddPropertyListener(kAudioObjectSystemObject, &a, systemListener, nullptr);
+        }
         g_systemListenerInstalled = true;
     }
 }
@@ -501,6 +531,7 @@ public:
         return false;
     }
     void stop() override {}
+    bool needsRestart() const override { return true; }
 };
 }  // namespace
 

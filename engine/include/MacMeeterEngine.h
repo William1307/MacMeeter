@@ -82,7 +82,9 @@ int mm_list_devices(mm_device_info* out, int max_count);
 /* True when both MacMeeter virtual drivers are loaded by CoreAudio. */
 bool mm_drivers_installed(void);
 
-/* Called (on a CoreAudio thread) whenever devices appear or disappear. */
+/* Called (on a CoreAudio thread) whenever devices appear or disappear, and when a
+   device the engine uses dies or changes sample rate. Most device-list changes do not
+   concern the engine: check mm_engine_needs_restart before restarting. */
 typedef void (*mm_device_change_fn)(void* context);
 void mm_set_device_change_callback(mm_device_change_fn fn, void* context);
 
@@ -103,6 +105,11 @@ void mm_engine_set_buffer_frames(mm_engine* engine, int frames);   /* 64 .. 2048
 int mm_engine_start(mm_engine* engine);
 void mm_engine_stop(mm_engine* engine);
 const char* mm_engine_last_error(const mm_engine* engine);
+/* True when a restart is needed since the last mm_engine_start: a device in use died,
+   went away, was replaced or changed sample rate, the audio service restarted, or a
+   selected device that was missing is back.
+   Unrelated devices coming and going return false. Always true when not running. */
+bool mm_engine_needs_restart(const mm_engine* engine);
 void mm_engine_get_status(const mm_engine* engine, mm_engine_status* out);
 
 /* Mixer parameters and meters (lock-free) --------------------------------- */

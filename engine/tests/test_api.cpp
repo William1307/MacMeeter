@@ -2,7 +2,12 @@
 // C API tests that need no audio hardware.
 #include <cstring>
 
+#include <cstdint>
+#include <map>
+#include <string>
+
 #include "MacMeeterEngine.h"
+#include "backend.hpp"
 #include "testing.hpp"
 
 namespace {
@@ -60,6 +65,67 @@ TEST(api_start_failure_is_reported) {
     CHECK(mm_list_devices(nullptr, 0) == 0);
     CHECK(!mm_drivers_installed());
 #endif
+}
+
+TEST(api_needs_restart_when_not_running) {
+    mm_engine* e = mm_engine_create();
+    CHECK(mm_engine_needs_restart(e));  // never started: any device change may help
+    CHECK(!mm_engine_needs_restart(nullptr));
+    mm_engine_destroy(e);
+}
+
+TEST(restart_ignores_unrelated_devices) {
+    // HW1 = USB mic (in use), HW2 = iPhone mic (selected, missing), virtual in, A1 =
+    // headphones (in use), A2 unset, B1 virtual. Values are device IDs, 0 = absent.
+    const mm::RoleUids uids = {"usb-mic", "iphone-mic", MM_VIRTUAL_INPUT_ENGINE_UID,
+                               "headphones", "", MM_VIRTUAL_OUTPUT_ENGINE_UID};
+    const mm::RoleDevices atStart = {11, 0, 12, 13, 0, 14};
+    std::map<std::string, uint32_t> present = {{"usb-mic", 11}, {MM_VIRTUAL_INPUT_ENGINE_UID, 12}, {"headphones", 13},
+                                               {MM_VIRTUAL_OUTPUT_ENGINE_UID, 14}, {"airplay-tv", 15}};
+    bool flag = false;
+    auto restart = [&] {
+        return mm::needsRestart(flag, uids, atStart, [&](const std::string& u) {
+            auto it = present.find(u);
+            return it == present.end() ? 0u : it->second;
+        });
+    };
+
+    CHECK(!restart());
+    present.erase("airplay-tv");  // unrelated device goes away
+    CHECK(!restart());
+    present["continuity-mic"] = 16;  // unrelated device appears
+    CHECK(!restart());
+
+    flag = true;  // in-use device died, changed rate, or coreaudiod restarted
+    CHECK(restart());
+    flag = false;
+
+    present.erase("headphones");  // A1 unplugged: in use, went away
+    CHECK(restart());
+    present["headphones"] = 13;  // back as the same object
+    CHECK(!restart());
+    present["headphones"] = 17;  // same UID, new object: the old IOProc is dead
+    CHECK(restart());
+    present["headphones"] = 13;
+
+    present["iphone-mic"] = 18;  // selected but missing at start: appeared
+    CHECK(restart());
+    present.erase("iphone-mic");
+
+    present.erase(MM_VIRTUAL_OUTPUT_ENGINE_UID);  // driver gone
+    CHECK(restart());
+}
+
+TEST(restart_present_but_unused_device_is_stable) {
+    // A2 = A1 (the engine drops the duplicate) and a device the engine rejected (no
+    // float format) are present at start without being connected: no restart loop.
+    const mm::RoleUids uids = {"odd-format-mic", "", "", "speakers", "speakers", ""};
+    const mm::RoleDevices atStart = {21, 0, 0, 22, 22, 0};
+    const std::map<std::string, uint32_t> present = {{"odd-format-mic", 21}, {"speakers", 22}, {"other", 23}};
+    CHECK(!mm::needsRestart(false, uids, atStart, [&](const std::string& u) {
+        auto it = present.find(u);
+        return it == present.end() ? 0u : it->second;
+    }));
 }
 
 }  // namespace

@@ -76,6 +76,10 @@ void mm_engine_stop(mm_engine* e) {
     e->status.running = false;
 }
 
+bool mm_engine_needs_restart(const mm_engine* e) {
+    return e && (!e->status.running || e->backend->needsRestart());
+}
+
 const char* mm_engine_last_error(const mm_engine* e) { return e ? e->error.c_str() : "no engine"; }
 
 void mm_engine_get_status(const mm_engine* e, mm_engine_status* out) {

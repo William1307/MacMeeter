@@ -143,15 +143,16 @@ final class MixerModel: ObservableObject {
         driversInstalled = mm_drivers_installed()
     }
 
-    /// Plugging a device fires several notifications: wait for them to settle, then
-    /// restart the engine (Voicemeeter's "auto restart" behaviour).
+    /// Plugging a device fires several notifications: wait for them to settle, refresh
+    /// the device menus, then restart the engine only if the change concerns it
+    /// (Voicemeeter's "auto restart"). Unrelated devices must not interrupt audio.
     func scheduleDeviceRefresh() {
         deviceTask?.cancel()
         deviceTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 400_000_000)
             guard let self, !Task.isCancelled else { return }
             self.refreshDevices()
-            self.restartEngine()
+            if mm_engine_needs_restart(self.engine) { self.restartEngine() }
         }
     }
 
