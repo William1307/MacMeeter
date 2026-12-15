@@ -43,7 +43,7 @@ Each input strip has **A** and **B** buttons to choose which bus it goes to, plu
 
 Buses A and B have their own fader, meter, Mute and Mono. MacMeeter also has:
 
-- automatic restart when you plug or unplug a device
+- automatic restart when a device in use is unplugged, changes rate or comes back
 - drift correction and sample-rate conversion between devices, so a USB mic, the
   built-in speakers and the virtual devices can all be used together without clicks
 - a menu bar item that keeps the mixer running when its window is closed
@@ -55,7 +55,7 @@ Requires an M1 or newer Mac and macOS 13 Ventura or later.
 
 1. Download the DMG from the [latest release](https://github.com/William1307/MacMeeter/releases/latest).
 2. Drag **MacMeeter** to Applications.
-3. Allow the app to open (see below).
+3. Allow the app to open (see the note below the steps).
 4. Open MacMeeter and click **Install audio driver**. macOS asks for your password,
    because the virtual devices go in `/Library/Audio/Plug-Ins/HAL`.
 5. Allow microphone access when asked.
@@ -112,7 +112,7 @@ Mixer menu → **Uninstall Audio Driver…**, then delete the app and
 
 ## Credits
 
-<a href="https://github.com/William1307"><img src="https://github.com/William1307.png?size=80" width="44" alt="William1307" align="left"></a>
+<a href="https://github.com/William1307"><img src="https://github.com/William1307.png?size=80" width="44" alt="@William1307 on GitHub" align="left"></a>
 
 **FAUVETTE Kristofer W.** ([@William1307](https://github.com/William1307))<br>
 Author and maintainer
