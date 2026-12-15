@@ -27,7 +27,7 @@ struct FaderRow<Buttons: View>: View {
     @ViewBuilder var buttons: Buttons
 
     var body: some View {
-        HStack(alignment: .top, spacing: 8) {
+        HStack(alignment: .top, spacing: Theme.smallGap) {
             VStack(spacing: 0) { buttons }
                 .frame(width: Theme.chipWidth, height: Theme.faderHeight)
             MeterView(reading: reading, height: Theme.faderHeight)
@@ -47,6 +47,7 @@ struct DevicePicker: View {
     var selectedUID: String
     var devices: [AudioDevice]
     var connected: Bool
+    var hint: String?
     var onSelect: (String) -> Void
     @EnvironmentObject var model: MixerModel
 
@@ -62,7 +63,7 @@ struct DevicePicker: View {
                 }
             }
         } label: {
-            HStack(spacing: 4) {
+            HStack(spacing: Theme.innerGap) {
                 StatusDot(color: dotColor)
                 Text(title).lineLimit(1).truncationMode(.tail)
             }
@@ -71,6 +72,7 @@ struct DevicePicker: View {
         }
         .menuStyle(.borderlessButton)
         .fixedSize(horizontal: false, vertical: true)
+        .help(hint.map { "\(title)\n\($0)" } ?? title)   // full name when the label truncates
     }
 
     private var title: String {
@@ -92,15 +94,15 @@ struct InputStripView: View {
     private var isVirtual: Bool { index == 2 }
 
     var body: some View {
-        PanelBox(title: MixerModel.stripNames[index]) {
+        PanelBox(title: stripName) {
             header
                 .frame(height: Theme.headerHeight, alignment: .top)
             Group {
                 if isVirtual {
                     HStack(spacing: Theme.gap) {
-                        KnobView(title: "Bass", value: model.strip(index, \.eqLow), range: -12...12)
-                        KnobView(title: "Mid", value: model.strip(index, \.eqMid), range: -12...12)
-                        KnobView(title: "Treble", value: model.strip(index, \.eqHigh), range: -12...12)
+                        KnobView(title: "Bass", value: model.strip(index, \.eqLow), range: -12...12, step: 1, unit: " dB")
+                        KnobView(title: "Mid", value: model.strip(index, \.eqMid), range: -12...12, step: 1, unit: " dB")
+                        KnobView(title: "Treble", value: model.strip(index, \.eqHigh), range: -12...12, step: 1, unit: " dB")
                     }
                     .help("3-band equaliser for system sound")
                 } else {
@@ -116,7 +118,7 @@ struct InputStripView: View {
                     if isVirtual {
                         Color.clear
                     } else {
-                        KnobView(title: "Audibility", value: model.strip(index, \.audibility), range: 0...10)
+                        KnobView(title: "Audibility", value: model.strip(index, \.audibility), range: 0...10, step: 0.5)
                             .help("Compressor and noise gate for voice, 0 = off")
                     }
                 }
@@ -139,6 +141,12 @@ struct InputStripView: View {
         }
     }
 
+    /// The name the user typed, for VoiceOver; the default name when empty.
+    private var stripName: String {
+        let label = model.settings.strips[index].label.trimmingCharacters(in: .whitespaces)
+        return label.isEmpty ? MixerModel.stripNames[index] : label
+    }
+
     @ViewBuilder private var header: some View {
         VStack(spacing: Theme.innerGap) {
             TextField(MixerModel.stripNames[index], text: model.stripLabel(index))
@@ -147,7 +155,7 @@ struct InputStripView: View {
                 .font(.system(size: 13, weight: .medium))
                 .foregroundColor(Theme.text)
             if isVirtual {
-                HStack(spacing: 4) {
+                HStack(spacing: Theme.innerGap) {
                     StatusDot(color: model.status.stripConnected[2] ? Theme.ok : Theme.mute)
                     Text("MacMeeter Input").font(.system(size: 12)).foregroundColor(Theme.secondary)
                 }
@@ -168,15 +176,13 @@ struct BusStripView: View {
     @EnvironmentObject var model: MixerModel
     @ObservedObject var meters: MeterModel
 
-    static let labelHeight: CGFloat = 16
-
     var body: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: Theme.smallGap) {
             // Only the letter carries the bus colour, matching the A and B buttons.
             (Text("Bus ").foregroundColor(Theme.text)
                 + Text(bus == 0 ? "A" : "B").foregroundColor(bus == 0 ? Theme.busA : Theme.busB))
                 .font(.system(size: 12, weight: .medium))
-                .frame(width: Theme.columnWidth, height: Self.labelHeight, alignment: .leading)
+                .frame(width: Theme.columnWidth, height: Theme.busLabelHeight, alignment: .leading)
             FaderRow(reading: meters.buses[bus], gain: model.busGain(bus)) {
                 Spacer(minLength: 0)
                 VStack(spacing: Theme.innerGap) {
@@ -196,23 +202,22 @@ struct OutputSectionView: View {
 
     // Same top as the strips' fader rows: header + gap + control row + row gap, less the bus label.
     private static let devicesHeight = Theme.headerHeight + Theme.gap + Theme.controlHeight + Theme.rowGap
-        - BusStripView.labelHeight - 8
-    private static let busGap: CGFloat = 24
+        - Theme.busLabelHeight - Theme.smallGap
 
     var body: some View {
         PanelBox(title: "Outputs") {
             VStack(alignment: .leading, spacing: Theme.innerGap) {
                 outputRow(label: "A1", index: 0, hint: "Main output (sets the clock)")
                 outputRow(label: "A2", index: 1, hint: "Second output, same mix as A1")
-                HStack(spacing: 8) {
+                HStack(spacing: Theme.smallGap) {
                     rowLabel("B1")
                     StatusDot(color: model.status.outputConnected[2] ? Theme.ok : Theme.mute)
                     Text("MacMeeter Output").font(.system(size: 12)).foregroundColor(Theme.secondary)
                 }
                 .help("Apps such as Discord, Teams or OBS record bus B from \u{201C}MacMeeter Output\u{201D}.")
             }
-            .frame(width: Theme.columnWidth * 2 + Self.busGap, height: Self.devicesHeight, alignment: .topLeading)
-            HStack(alignment: .top, spacing: Self.busGap) {
+            .frame(width: Theme.columnWidth * 2 + Theme.busGap, height: Self.devicesHeight, alignment: .topLeading)
+            HStack(alignment: .top, spacing: Theme.busGap) {
                 BusStripView(bus: 0, meters: meters)
                 BusStripView(bus: 1, meters: meters)
             }
@@ -224,12 +229,13 @@ struct OutputSectionView: View {
     }
 
     private func outputRow(label: String, index: Int, hint: String) -> some View {
-        HStack(spacing: 8) {
+        HStack(spacing: Theme.smallGap) {
             rowLabel(label)
             DevicePicker(placeholder: "Select output…",
                          selectedUID: model.settings.outputUID[index],
                          devices: model.outputDevices,
-                         connected: model.status.outputConnected[index]) { model.setOutputDevice(index: index, uid: $0) }
+                         connected: model.status.outputConnected[index],
+                         hint: hint) { model.setOutputDevice(index: index, uid: $0) }
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
         .help(hint)

@@ -32,14 +32,19 @@ enum Theme {
     static let panelRadius: CGFloat = 12
     static let controlRadius: CGFloat = 6
     static let gap: CGFloat = 12            // between groups
+    static let smallGap: CGFloat = 8
     static let innerGap: CGFloat = 4        // inside a group
     static let headerHeight: CGFloat = 40
     static let controlHeight: CGFloat = 80
     static let rowGap: CGFloat = 16         // room for the fader cap and clip LED above the fader row
-    static let faderHeight: CGFloat = 224
-    static let knobSlot: CGFloat = 68
+    static let knobSlot: CGFloat = 72
     static let chipWidth: CGFloat = 52
     static let chipHeight: CGFloat = 24
+    // The hardware button column (knob, gap, A/B, gap, Mono/Solo/Mute) has no spare height,
+    // so the fader is derived from it and Mute always ends on the fader bottom.
+    static let faderHeight: CGFloat = knobSlot + gap + (2 * chipHeight + innerGap) + gap + (3 * chipHeight + 2 * innerGap)
+    static let busGap: CGFloat = 24         // between the two bus strips
+    static let busLabelHeight: CGFloat = 16
     static let meterWidth: CGFloat = 16
     static let columnWidth: CGFloat = 148   // chip + 8 + meter + 8 + fader (36 track + 4 + 24 scale)
 }
@@ -83,7 +88,7 @@ struct FaderView: View {
         VStack(alignment: .leading, spacing: Theme.innerGap) {
             GeometryReader { geo in
                 let h = geo.size.height
-                HStack(alignment: .top, spacing: 4) {
+                HStack(alignment: .top, spacing: Theme.innerGap) {
                     ZStack(alignment: .top) {
                         Capsule().fill(Theme.well)
                             .overlay(Capsule().strokeBorder(Theme.hairline))
@@ -125,7 +130,8 @@ struct FaderView: View {
                         }
                         .onEnded { _ in dragStart = nil }
                 )
-                .onTapGesture(count: 2) { value = defaultValue }
+                // Reset on the track only, so a double-click on a scale number can't jump the level.
+                .gesture(SpatialTapGesture(count: 2).onEnded { if $0.location.x <= 36 { value = defaultValue } })
             }
             .frame(width: 64, height: height)
             Text(readout)
@@ -152,13 +158,15 @@ struct KnobView: View {
     var range: ClosedRange<Float>
     var defaultValue: Float = 0
     var format: String = "%.1f"
+    var step: Float                 // VoiceOver increment
+    var unit: String = ""           // spoken after the value, e.g. " dB"
 
     @State private var dragStart: Float?
     @State private var hovering = false
 
     var body: some View {
         let t = Double((value - range.lowerBound) / (range.upperBound - range.lowerBound))
-        VStack(spacing: 2) {
+        VStack(spacing: Theme.innerGap) {
             ZStack {
                 Circle().fill(dragStart != nil || hovering ? Theme.raised : Theme.well)
                 Circle().strokeBorder(Theme.hairline)
@@ -196,8 +204,8 @@ struct KnobView: View {
             Text(printed(String(format: format, value))).font(Theme.mono).foregroundColor(Theme.secondary)
         }
         .help("\(title): drag up or down, double-click to reset")
-        .adjustable(title, value: $value, range: range, step: (range.upperBound - range.lowerBound) / 24,
-                    spoken: String(format: format, value))
+        .adjustable(title, value: $value, range: range, step: step,
+                    spoken: String(format: format, value) + unit)
     }
 }
 
@@ -237,8 +245,14 @@ struct PadView: View {
         }
         .help("Horizontal: stereo position. Vertical: voice colour. Double-click to centre.")
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Intellipan")
+        .accessibilityLabel("Pan and tone")
         .accessibilityValue("Pan \(Int((x * 200).rounded())), tone \(Int((y * 100).rounded()))")
+        .accessibilityAdjustableAction { direction in
+            let delta: Float = direction == .increment ? 0.05 : (direction == .decrement ? -0.05 : 0)
+            x = min(max(x + delta, -0.5), 0.5)
+        }
+        .accessibilityAction(named: "Brighter") { y = min(y + 0.1, 1) }
+        .accessibilityAction(named: "Darker") { y = max(y - 0.1, -1) }
     }
 }
 

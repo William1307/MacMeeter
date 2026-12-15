@@ -9,7 +9,7 @@ struct ContentView: View {
             TopBar()
             if !model.driversInstalled { DriverBanner() }
             if let error = model.lastError {
-                HStack(spacing: 8) {
+                HStack(spacing: Theme.smallGap) {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundColor(Theme.solo)
                     Text(error).font(.system(size: 12)).foregroundColor(Theme.text)
                     Spacer()
@@ -76,7 +76,7 @@ struct TopBar: View {
         } else {
             text = "Engine stopped"
         }
-        return HStack(spacing: 8) {
+        return HStack(spacing: Theme.smallGap) {
             StatusDot(color: s.running ? Theme.ok : Theme.mute)
             Text(text).font(Theme.mono).foregroundColor(Theme.secondary).lineLimit(1)
         }
@@ -96,7 +96,7 @@ struct DriverBanner: View {
                     .font(.system(size: 12)).foregroundColor(Theme.secondary)
             }
             Spacer()
-            Button(working ? "Installing…" : "Install Audio Driver") { install() }
+            Button(working ? "Installing…" : "Install audio driver") { install() }
                 .disabled(working)
         }
         .banner()
