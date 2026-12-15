@@ -56,8 +56,18 @@ speakers).
 Hermite interpolation. A PI controller sets the adjustment from the ring's smoothed
 fill level, keeping it near `producer block + consumer block + 96` frames. The
 adjustment is capped at ±0.5 %, far more than real clock drift (usually under
-±0.01 %). If a ring runs dry, the reader outputs silence until it is full again and
-counts an underrun ("dropouts" in the UI).
+±0.01 %). The integral term only acts on small errors (under 25 % of the target), so
+it cancels clock drift without winding up on large transients.
+
+A reader starts (and restarts after an underrun) at **twice** the target fill, and
+older audio beyond that is dropped. Devices do not start cleanly: the clock device
+(Bluetooth especially) often runs its first cycles back to back and then a late one,
+while the other devices have already been running. Starting at the bare target left
+about 2 ms of margin for that and cost one dropout per ring at every engine start. The
+controller then eases the fill down to the target over 10 to 30 s, adjusting pitch by
+at most 0.2 %, so the extra latency (one target, about 25 ms at 512 frames) only
+exists while the engine starts. If a ring runs dry anyway, the reader outputs silence
+until it is back at the start fill and counts an underrun ("dropouts" in the UI).
 
 The tests in `engine/tests/test_main.cpp` simulate ±200 ppm drift, 44.1 → 48 kHz and
 96 → 48 kHz for minutes of audio, and check that there are no underruns, that latency

@@ -231,7 +231,8 @@ TEST(drift_reader_resampled_tone_keeps_pitch) {
     std::vector<float> y(size_t(48000 * 3) * 2);
     int wp = 0;
     for (int pos = 0; pos + 480 <= 48000 * 3; pos += 480) {
-        while (r.available() < 2000 && wp + 441 <= 44100 * 3) { r.write(x.data() + 2 * wp, 441); wp += 441; }
+        const size_t topUp = rd.primed() ? 1200 : 2400;  // reach the start cushion, then hold the target
+        while (r.available() < topUp && wp + 441 <= 44100 * 3) { r.write(x.data() + 2 * wp, 441); wp += 441; }
         rd.read(y.data() + 2 * pos, 480);
     }
     int crossings = 0;
@@ -365,6 +366,55 @@ TEST(engine_core_routes_through_rings) {
     CHECK(aPeak == 0.0);              // mic not on A
     CHECK_NEAR(bLevel, 0.3, 0.01);    // mic arrives on B1 through two drift readers
     CHECK(core.underruns() == 0);
+}
+
+TEST(engine_core_survives_device_startup) {
+    // The reported setup: clock = Bluetooth speaker on A1 (44.1 kHz), HW1 = built-in mic
+    // (48 kHz, own clock), virtual input and B1 on their own 44.1 kHz devices, 512 frames.
+    // The backend starts the other devices first and the clock last; Bluetooth takes a
+    // while to start, then runs its first three cycles back to back and the fourth late.
+    // Swept over the clock's phase against the other devices.
+    const double T = 512 / 44100.0;
+    const double rMic = 48000.0 * (1 + 40e-6), rVirt = 44100.0 * (1 - 30e-6), rB1 = 44100.0 * (1 + 20e-6);
+    unsigned underruns = 0;
+    long gapFrames = 0;
+    for (int phase = 0; phase < 8; ++phase) {
+        mm::EngineCore core;
+        std::array<mm::PortConfig, MM_NUM_STRIPS> in{};
+        std::array<mm::PortConfig, MM_NUM_OUTPUTS> out{};
+        in[MM_STRIP_HW1] = {true, false, 48000.0, 512};
+        in[MM_STRIP_VIRTUAL] = {true, false, 44100.0, 512};
+        out[MM_OUT_A1] = {true, true, 44100.0, 512};
+        out[MM_OUT_B1] = {true, false, 44100.0, 512};
+        core.configure(44100.0, 512, in, out);
+
+        const double start = 0.3 + phase * T / 8;
+        auto clockTime = [&](long n) { return n < 3 ? start : n == 3 ? start + 3.9 * T : start + double(n) * T; };
+        std::vector<float> src(512 * 2, 0.25f), b1(512 * 2);
+        const float* noDirect[MM_NUM_STRIPS] = {nullptr, nullptr, nullptr};
+        double tMic = 0, tVirt = 0.004, tB1 = 0.008;
+        long n = 0;
+        bool audible = false;
+        while (clockTime(n) < 60.0) {
+            const double tM = clockTime(n);
+            const double next = std::min({tMic, tVirt, tB1, tM});
+            if (next == tMic) { core.pushInput(MM_STRIP_HW1, src.data(), 512); tMic += 512 / rMic; }
+            else if (next == tVirt) { core.pushInput(MM_STRIP_VIRTUAL, src.data(), 512); tVirt += 512 / rVirt; }
+            else if (next == tM) { core.renderMaster(512, noDirect); ++n; }
+            else {
+                core.pullOutput(MM_OUT_B1, b1.data(), 512);
+                tB1 += 512 / rB1;
+                // B1 carries mic + virtual (0.5). Once it has started, any near-silent frame is a gap.
+                for (int i = 0; i < 512; ++i) {
+                    if (b1[size_t(2 * i)] > 0.4f) audible = true;
+                    else if (audible && b1[size_t(2 * i)] < 0.1f) ++gapFrames;
+                }
+            }
+        }
+        underruns += core.underruns();
+    }
+    CHECK_NEAR(underruns, 0, 0);  // prints the count on failure
+    CHECK_NEAR(gapFrames, 0, 0);
 }
 
 }  // namespace

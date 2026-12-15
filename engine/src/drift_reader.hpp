@@ -49,17 +49,20 @@ public:
         const double fill = double(ring_->available());
 
         if (!primed_) {
-            if (fill < target_) {
+            // (Re)start with twice the target: devices deliver bursts and late cycles
+            // while they start, far beyond steady-state jitter. The controller then
+            // eases the extra away. Older audio beyond that is pre-roll nobody heard.
+            const double startFill = 2.0 * target_;
+            if (fill < startFill) {
                 std::fill(out, out + 2 * frames, 0.0f);
                 return;
             }
+            ring_->skip(size_t(fill - startFill));
             primed_ = true;
-            fillEma_ = fill;
+            fillEma_ = startFill;
             integ_ = 0.0;
-        }
-
-        // Latency crept far above target (e.g. after a consumer stall): jump back.
-        if (fill > target_ * 3.0 + 64.0) {
+        } else if (fill > target_ * 3.0 + 64.0) {
+            // Latency crept far above target (e.g. after a consumer stall): jump back.
             ring_->skip(size_t(fill - target_));
             fillEma_ = target_;
             integ_ = 0.0;
@@ -68,7 +71,10 @@ public:
         // PI controller on the smoothed fill level.
         fillEma_ += 0.02 * (double(ring_->available()) - fillEma_);
         const double err = std::clamp((fillEma_ - target_) / target_, -1.0, 1.0);
-        integ_ = std::clamp(integ_ + err * kKiPerFrame * frames, -kMaxAdjust, kMaxAdjust);
+        // The integral only cancels clock drift (small errors). Integrating the large
+        // error of the start cushion would wind it up and undershoot the target later.
+        if (std::fabs(err) < 0.25)
+            integ_ = std::clamp(integ_ + err * kKiPerFrame * frames, -kMaxAdjust, kMaxAdjust);
         const double adjust = std::clamp(err * kKp + integ_, -kMaxAdjust, kMaxAdjust);
         ratio_ = base_ * (1.0 + adjust);
         publishedRatio_.store(ratio_, std::memory_order_relaxed);
