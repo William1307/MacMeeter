@@ -106,7 +106,8 @@ int mm_engine_start(mm_engine* engine);
 void mm_engine_stop(mm_engine* engine);
 const char* mm_engine_last_error(const mm_engine* engine);
 /* True when a restart is needed since the last mm_engine_start: a device in use died,
-   went away or changed sample rate, or a selected device that was missing is back.
+   went away, was replaced or changed sample rate, the audio service restarted, or a
+   selected device that was missing is back.
    Unrelated devices coming and going return false. Always true when not running. */
 bool mm_engine_needs_restart(const mm_engine* engine);
 void mm_engine_get_status(const mm_engine* engine, mm_engine_status* out);

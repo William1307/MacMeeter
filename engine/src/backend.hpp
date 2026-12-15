@@ -4,6 +4,7 @@
 #pragma once
 
 #include <array>
+#include <cstdint>
 #include <memory>
 #include <string>
 
@@ -31,15 +32,18 @@ struct BackendStatus {
 // Every role start() resolves, strips then outputs: HW1, HW2, virtual input, A1, A2, B1.
 constexpr int kNumRoles = MM_NUM_STRIPS + MM_NUM_OUTPUTS;
 using RoleUids = std::array<std::string, kNumRoles>;
-using RolePresence = std::array<bool, kNumRoles>;
+using RoleDevices = std::array<uint32_t, kNumRoles>;  // device ID per role, 0 = absent
+                                                      // (CoreAudio's kAudioObjectUnknown)
 
-// A device-list change matters only when a role's device came or went since start():
-// a device in use went away, or a selected device that was missing appeared.
-// Unrelated devices (AirPlay, Continuity mics, other apps' aggregates) never count.
-template <typename IsPresent>
-bool rolePresenceChanged(const RoleUids& uids, const RolePresence& atStart, IsPresent&& isPresent) {
+// Since start(): a device in use died or changed rate, or the audio service restarted
+// (`inUseChanged`), or a role's device came, went or was replaced by a new object with
+// the same UID. Unrelated devices (AirPlay, Continuity mics, other apps' aggregates)
+// never count.
+template <typename DeviceFor>
+bool needsRestart(bool inUseChanged, const RoleUids& uids, const RoleDevices& atStart, DeviceFor&& deviceFor) {
+    if (inUseChanged) return true;
     for (size_t r = 0; r < uids.size(); ++r)
-        if (!uids[r].empty() && isPresent(uids[r]) != atStart[r]) return true;
+        if (!uids[r].empty() && deviceFor(uids[r]) != atStart[r]) return true;
     return false;
 }
 
@@ -50,8 +54,7 @@ public:
     // closed again and `error` says why.
     virtual bool start(const Routing& routing, EngineCore& core, BackendStatus& status, std::string& error) = 0;
     virtual void stop() = 0;
-    // Since the last start(): a device in use died or changed rate, or a role's device
-    // came or went. Main thread only.
+    // See mm::needsRestart above. Main thread only.
     virtual bool needsRestart() const = 0;
 };
 

@@ -105,7 +105,7 @@ drift between devices (see `docs/architecture.md`).
 | Feature | Behaviour | Status |
 |---|---|---|
 | Restart audio engine | Stops and restarts all devices. | `done` (⌘R) |
-| Auto-restart | Restarts the engine when a device is plugged or unplugged. | `done` (only when a device in use goes away, dies or changes rate, or a selected missing device appears; other devices do not interrupt audio) |
+| Auto-restart | Restarts the engine when a device is plugged or unplugged. | `done` (only when a device in use goes away, dies or changes rate, the audio service restarts, or a selected missing device appears; other devices do not interrupt audio) |
 | Load / Save / Reset settings | Settings file. | `done` (JSON, not XML) |
 | Load settings at start | Restores the last state on launch. | `done` |
 | System tray | Runs in the tray. | `done` (menu bar item) |
