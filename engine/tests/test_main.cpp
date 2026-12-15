@@ -225,6 +225,11 @@ TEST(drift_reader_learns_large_drift_from_nominal_ratio) {
         CHECK_NEAR(res.lateFill, 1.0, 0.1);
         CHECK_NEAR(res.ratio, 1 + ppm * 1e-6, 2e-4);
     }
+    // A producer 3000 ppm fast outruns the P term and stalls the ring repeatedly at first;
+    // those restarts must not keep reopening the settling window and lock the integral out.
+    auto fast = simulateDrift(48000.0 * 1.003, 48000.0, 512, 256, 300.0, 1.0);
+    CHECK_NEAR(fast.underruns, 0, 0);
+    CHECK_NEAR(fast.lateFill, 1.0, 0.1);
 }
 
 TEST(drift_reader_converts_sample_rates) {

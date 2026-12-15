@@ -64,7 +64,8 @@ public:
             fillEma_ = startFill;
             // Integral held while the P term drains the cushion (it would wind up and
             // undershoot): until the fill is near target, at most 3 P time constants.
-            settleFrames_ = 3.0 * target_ / (base_ * kKp);
+            // An open window is never extended, or repeated stalls would lock it out.
+            if (settleFrames_ <= 0) settleFrames_ = 3.0 * target_ / (base_ * kKp);
             // integ_ keeps the drift learned before an underrun or stall.
         }
 
@@ -137,7 +138,7 @@ private:
     // offset that a constant clock difference would otherwise leave (about 40 s).
     static constexpr double kKp = 0.002;
     static constexpr double kKiPerFrame = 1.0e-9;
-    static constexpr double kMaxAdjust = 0.005;  // +-0.5 %; drift is learned without dropouts up to ~+-1000 ppm
+    static constexpr double kMaxAdjust = 0.005;  // +-0.5 %; drift learned comfortably to ~+-700 ppm
 
     StereoRing* ring_ = nullptr;
     std::vector<float> scratch_;
