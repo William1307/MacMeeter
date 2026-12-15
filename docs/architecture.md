@@ -97,6 +97,15 @@ thread only through atomics (parameters and meters).
 
 `mm_engine_start` stops everything, resolves the routing to devices, picks the clock,
 sets buffer sizes, matches the virtual devices' rate to the clock, configures the core,
-then starts the IOProcs (clock device last). Device list changes, a device dying,
-or a sample rate change on a device in use all call the app's device-change callback.
-The app waits 0.4 s for things to settle and restarts the engine.
+then starts the IOProcs (clock device last). It also remembers which
+role UIDs (HW1, HW2, A1, A2 and the two hidden virtual devices) were present.
+
+Device list changes, a device dying, or a sample rate change on a device in use all
+call the app's device-change callback. The app waits 0.4 s for things to settle,
+refreshes its device menus, then asks `mm_engine_needs_restart`. That is true only if
+a device in use died or changed rate (flagged by the per-device listener), or a role's
+UID came or went since the start (`rolePresenceChanged` in `backend.hpp`): an in-use
+device was unplugged, or a selected device that was missing is back. Unrelated devices
+(AirPlay targets, Continuity microphones, other apps' aggregate devices) appearing or
+disappearing do not restart the engine, so audio carries on. When the engine is not
+running, any change triggers a start attempt.

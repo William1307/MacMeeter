@@ -2,7 +2,11 @@
 // C API tests that need no audio hardware.
 #include <cstring>
 
+#include <set>
+#include <string>
+
 #include "MacMeeterEngine.h"
+#include "backend.hpp"
 #include "testing.hpp"
 
 namespace {
@@ -60,6 +64,54 @@ TEST(api_start_failure_is_reported) {
     CHECK(mm_list_devices(nullptr, 0) == 0);
     CHECK(!mm_drivers_installed());
 #endif
+}
+
+TEST(api_needs_restart_when_not_running) {
+    mm_engine* e = mm_engine_create();
+    CHECK(mm_engine_needs_restart(e));  // never started: any device change may help
+    CHECK(!mm_engine_needs_restart(nullptr));
+    mm_engine_destroy(e);
+}
+
+TEST(role_presence_ignores_unrelated_devices) {
+    // HW1 = USB mic (in use), HW2 = iPhone mic (selected, missing), virtual in, A1 =
+    // headphones (in use), A2 unset, B1 virtual.
+    const mm::RoleUids uids = {"usb-mic", "iphone-mic", MM_VIRTUAL_INPUT_ENGINE_UID,
+                               "headphones", "", MM_VIRTUAL_OUTPUT_ENGINE_UID};
+    const mm::RolePresence atStart = {true, false, true, true, false, true};
+    std::set<std::string> present = {"usb-mic", MM_VIRTUAL_INPUT_ENGINE_UID, "headphones",
+                                     MM_VIRTUAL_OUTPUT_ENGINE_UID, "airplay-tv"};
+    auto changed = [&] {
+        return mm::rolePresenceChanged(uids, atStart, [&](const std::string& u) { return present.count(u) > 0; });
+    };
+
+    CHECK(!changed());
+    present.erase("airplay-tv");  // unrelated device goes away
+    CHECK(!changed());
+    present.insert("continuity-mic");  // unrelated device appears
+    present.insert("");                // an empty UID is never a role
+    CHECK(!changed());
+
+    present.erase("headphones");  // A1 unplugged: in use, went away
+    CHECK(changed());
+    present.insert("headphones");  // replugged: same as at start again
+    CHECK(!changed());
+
+    present.insert("iphone-mic");  // selected but missing at start: appeared
+    CHECK(changed());
+    present.erase("iphone-mic");
+
+    present.erase(MM_VIRTUAL_OUTPUT_ENGINE_UID);  // driver gone
+    CHECK(changed());
+}
+
+TEST(role_presence_present_but_unused_device_is_stable) {
+    // A2 = A1 (the engine drops the duplicate) and a device the engine rejected (no
+    // float format) are present at start without being connected: no restart loop.
+    const mm::RoleUids uids = {"odd-format-mic", "", "", "speakers", "speakers", ""};
+    const mm::RolePresence atStart = {true, false, false, true, true, false};
+    const std::set<std::string> present = {"odd-format-mic", "speakers", "something-else"};
+    CHECK(!mm::rolePresenceChanged(uids, atStart, [&](const std::string& u) { return present.count(u) > 0; }));
 }
 
 }  // namespace
