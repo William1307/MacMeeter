@@ -29,7 +29,7 @@
 
 | Layer | Where | Language | Notes |
 |---|---|---|---|
-| Virtual devices | `driver/build_drivers.sh` | C (BlackHole) | Pinned BlackHole release with MacMeeter names. Each driver is a visible device plus a hidden mirror. The build patches BlackHole so a sample-rate change is also requested for the hidden device; otherwise the HAL keeps its clock at 48 kHz. |
+| Virtual devices | `driver/build_drivers.sh` | C (BlackHole) | Pinned BlackHole release with MacMeeter names. Each driver is a visible device plus a hidden mirror. The build patches BlackHole so a sample-rate change is also requested for the hidden device; otherwise the HAL keeps the rate it had when the driver loaded (48 kHz by default). |
 | Mixer and DSP | `engine/src/mixer.*`, `dsp.hpp` | C++17 | Platform-independent, unit-tested on Linux and macOS. |
 | Clock domains | `engine/src/engine_core.*`, `drift_reader.hpp`, `ring_buffer.hpp` | C++17 | Rings and drift-correcting resamplers between devices. |
 | CoreAudio backend | `engine/src/backend_coreaudio.cpp` | C++17 | One IOProc per device. |
@@ -92,12 +92,15 @@ for ~0.3 s, then one interval of 25.1 ms, and only then it keeps time. The avera
 is right, so this is a phase excursion, not drift: a ring started inside it is
 overfilled or drained by the early callbacks and the pauses, far beyond what the
 ±0.5 % controller or the start cushion can absorb. The HAL's rate scalar would not help
-either: it describes the fast phase, not the pause that follows. The cause is in
-BlackHole: a rate change asks the HAL to reconfigure only the visible device
-(`RequestDeviceConfigurationChange(..., kObjectID_Device, ...)`), so the HAL keeps the
-hidden mirror at the driver's 48 kHz load-time rate (its rate scalar reads 1.0857 =
-48000 / 44100 once converged) and corrects the timing only at each zero time stamp
-(every 16384 frames). The cost is that a ring starts 0.4 to 0.8 s after its devices
+either: it describes the fast phase, not the pause that follows. The cause was in
+BlackHole: a rate change asked the HAL to reconfigure only the visible device
+(`RequestDeviceConfigurationChange(..., kObjectID_Device, ...)`), so the HAL kept the
+hidden mirror at the rate it had when the driver loaded (48 kHz by default; its rate
+scalar read 1.0857 = 48000 / 44100 once converged) and corrected the timing only at
+each zero time stamp (every 16384 frames). The driver build now patches this (see the
+"Virtual devices" row in [Layers](#layers) and `driver/build_drivers.sh`). `RateWatch`
+stays as a safety net for drivers built before the patch and for any device with a
+similar start-up transient. The cost is that a ring starts 0.4 to 0.8 s after its devices
 settle: about 1.7 s after start for the virtual devices and about 0.4 s for real
 devices. When A1 is empty, the hidden output device (B1) is the clock, so every
 non-direct ring waits for it. There is no extra latency.
