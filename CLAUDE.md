@@ -17,7 +17,8 @@ workflow, as an independent GPL-3.0 project.
   Do not vendor BlackHole sources into the repo; the script clones and checks the commit.
 - `engine/` is the C++17 engine. `include/MacMeeterEngine.h` is the only API Swift uses.
 - `Sources/MacMeeter/` is the SwiftUI app. `MixerModel` owns the engine and settings.
-- `packaging/` and `scripts/package_macos.sh` produce the DMG.
+- `packaging/` and `scripts/package_macos.sh` produce the DMG. `packaging/dmg_background.swift` draws its
+  install window background; the script lays the window out in Finder (needs Finder automation).
 
 ## Commands
 
