@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: write   # to attach the DMG to tagged releases
+
+jobs:
+  engine-linux:
+    name: Engine tests (Linux, sanitizers)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and test (release)
+        run: |
+          cmake -S engine -B build/engine -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/engine -j
+          ctest --test-dir build/engine --output-on-failure
+      - name: Build and test (address + undefined sanitizers)
+        run: |
+          cmake -S engine -B build/asan -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -g"
+          cmake --build build/asan -j
+          ctest --test-dir build/asan --output-on-failure
+      - name: Build and test (thread sanitizer)
+        run: |
+          cmake -S engine -B build/tsan -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS="-fsanitize=thread -g -O1"
+          cmake --build build/tsan -j
+          ctest --test-dir build/tsan --output-on-failure
+
+  macos:
+    name: macOS build and DMG
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Engine tests (CoreAudio backend compiled)
+        run: |
+          cmake -S engine -B build/engine -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/engine -j
+          ctest --test-dir build/engine --output-on-failure
+      - name: Swift build
+        run: swift build -c release --arch arm64
+      - name: Package
+        run: scripts/package_macos.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MacMeeter-dmg
+          path: dist/*.dmg
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/*.dmg --title "MacMeeter $GITHUB_REF_NAME" --generate-notes

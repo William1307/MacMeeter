@@ -1,0 +1,80 @@
+# Architecture
+
+```
+            other apps                                  other apps
+   (Music, Safari, games, system)               (Discord, Teams, OBS, QuickTime)
+                 |  play to                                    ^  record from
+                 v                                             |
+      +---------------------+                      +----------------------+
+      |  "MacMeeter Input"  |  BlackHole-based     |  "MacMeeter Output"  |
+      |  visible, out only  |  HAL drivers         |  visible, in only    |
+      +---------+-----------+  (driver/)           +----------^-----------+
+                | loopback                                    | loopback
+      +---------v-----------+                      +----------+-----------+
+      | "... Input (Engine)"|                      | "... Output (Engine)"|
+      |  hidden, in only    |                      |  hidden, out only    |
+      +---------+-----------+                      +----------^-----------+
+                |                                             |
+   mic 1 ---+   |                                             |
+   mic 2 ---+   |        MacMeeter.app  (engine/ + Sources/)  |
+            v   v                                             |
+         [ strip 1 ][ strip 2 ][ virtual strip ]              |
+              \          |          /                         |
+               +---- bus A ----+  +---- bus B ----------------+
+                       |
+              A1 (headphones), A2 (speakers)
+```
+
+## Layers
+
+| Layer | Where | Language | Notes |
+|---|---|---|---|
+| Virtual devices | `driver/build_drivers.sh` | C (BlackHole) | Pinned BlackHole release with MacMeeter names. Each driver is a visible device plus a hidden mirror. |
+| Mixer and DSP | `engine/src/mixer.*`, `dsp.hpp` | C++17 | Platform-independent, unit-tested on Linux and macOS. |
+| Clock domains | `engine/src/engine_core.*`, `drift_reader.hpp`, `ring_buffer.hpp` | C++17 | Rings and drift-correcting resamplers between devices. |
+| CoreAudio backend | `engine/src/backend_coreaudio.cpp` | C++17 | One IOProc per device. |
+| C API | `engine/include/MacMeeterEngine.h`, `engine/src/api.cpp` | C | The only thing Swift sees. |
+| App | `Sources/MacMeeter/` | Swift, SwiftUI | Window, menu bar item, settings, driver installer. |
+
+## Clocking
+
+Every audio device has its own crystal, so two devices never run at exactly the same
+speed, and they may also use different sample rates (a 44.1 kHz USB mic with 48 kHz
+speakers).
+
+1. The **clock device** (A1, or the virtual output when A1 is empty) calls
+   `EngineCore::renderMaster()` once per IO cycle. That is where the mix happens, at
+   the clock device's rate (the "engine rate").
+2. Every other **input** device pushes its audio into a lock-free ring
+   (`pushInput`). The clock device reads it through a `DriftReader`.
+3. Every other **output** device pulls from a ring that the clock device fills
+   (`pullOutput`), also through a `DriftReader`.
+4. A role that lives on the clock device itself is **direct**: no ring, no extra
+   delay.
+
+`DriftReader` resamples by `deviceRate / engineRate × (1 + adjustment)`, with 4-point
+Hermite interpolation. A PI controller sets the adjustment from the ring's smoothed
+fill level, keeping it near `producer block + consumer block + 96` frames. The
+adjustment is capped at ±0.5 %, far more than real clock drift (usually under
+±0.01 %). If a ring runs dry, the reader outputs silence until it is full again and
+counts an underrun ("dropouts" in the UI).
+
+The tests in `engine/tests/test_main.cpp` simulate ±200 ppm drift, 44.1 → 48 kHz and
+96 → 48 kHz for minutes of audio, and check that there are no underruns, that latency
+stays bounded and that pitch is preserved.
+
+## Real-time rules
+
+Code that runs in an IOProc (`ioProc`, `EngineCore::pushInput / renderMaster /
+pullOutput`, `Mixer::process`, everything in `dsp.hpp`, `DriftReader::read`) must not:
+allocate memory, take locks, call Objective-C or Swift, log, or wait. All buffers are
+sized in `configure()` / `prepare()` before IO starts. The UI talks to the audio
+thread only through atomics (parameters and meters).
+
+## Lifecycle
+
+`mm_engine_start` stops everything, resolves the routing to devices, picks the clock,
+sets buffer sizes, matches the virtual devices' rate to the clock, configures the core,
+then starts the IOProcs (clock device last). Device list changes, a device dying,
+or a sample rate change on a device in use all call the app's device-change callback.
+The app waits 0.4 s for things to settle and restarts the engine.
