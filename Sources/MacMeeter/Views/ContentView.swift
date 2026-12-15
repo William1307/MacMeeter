@@ -5,27 +5,28 @@ struct ContentView: View {
     @EnvironmentObject var model: MixerModel
 
     var body: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: Theme.gap) {
             TopBar()
             if !model.driversInstalled { DriverBanner() }
             if let error = model.lastError {
-                HStack {
+                HStack(spacing: 8) {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundColor(Theme.solo)
-                    Text(error).font(.system(size: 11)).foregroundColor(Theme.text)
+                    Text(error).font(.system(size: 12)).foregroundColor(Theme.text)
                     Spacer()
                     Button("Dismiss") { model.lastError = nil }.buttonStyle(.borderless)
                 }
-                .padding(8)
-                .background(RoundedRectangle(cornerRadius: 8).fill(Theme.panel))
+                .banner()
             }
-            HStack(alignment: .top, spacing: 10) {
+            // fixedSize + maxHeight .infinity in PanelBox makes all four panels as tall as the tallest.
+            HStack(alignment: .top, spacing: Theme.gap) {
                 InputStripView(index: 0, meters: model.meters)
                 InputStripView(index: 1, meters: model.meters)
                 InputStripView(index: 2, meters: model.meters)
                 OutputSectionView(meters: model.meters)
             }
+            .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(12)
+        .padding(Theme.panelPadding)
         .background(Theme.window)
         .preferredColorScheme(.dark)
         .onAppear { model.applyWindowLevel() }
@@ -36,11 +37,10 @@ struct TopBar: View {
     @EnvironmentObject var model: MixerModel
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: Theme.gap) {
             Text("MacMeeter")
-                .font(.system(size: 16, weight: .heavy, design: .rounded))
+                .font(.system(size: 15, weight: .semibold))
                 .foregroundColor(Theme.text)
-            Text("Standard").font(.system(size: 10, weight: .semibold)).foregroundColor(Theme.dim)
             Spacer()
             statusText
             Menu {
@@ -72,13 +72,13 @@ struct TopBar: View {
         if s.running {
             let khz = s.sampleRate / 1000
             text = String(format: "%g kHz · %ld samples · clock: %@", khz, s.bufferFrames, s.clockDevice)
-                + (s.underruns > 0 ? " · \(s.underruns) dropouts" : "")
+                + (s.underruns > 0 ? " · \(s.underruns) dropout\(s.underruns == 1 ? "" : "s")" : "")
         } else {
             text = "Engine stopped"
         }
-        return HStack(spacing: 5) {
-            Circle().fill(s.running ? Theme.hardware : Theme.mute).frame(width: 7, height: 7)
-            Text(text).font(.system(size: 11, design: .monospaced)).foregroundColor(Theme.dim).lineLimit(1)
+        return HStack(spacing: 8) {
+            StatusDot(color: s.running ? Theme.ok : Theme.mute)
+            Text(text).font(Theme.mono).foregroundColor(Theme.secondary).lineLimit(1)
         }
     }
 }
@@ -88,23 +88,31 @@ struct DriverBanner: View {
     @State private var working = false
 
     var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "puzzlepiece.extension.fill").foregroundColor(Theme.virtual)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Virtual audio devices are not installed").font(.system(size: 12, weight: .semibold)).foregroundColor(Theme.text)
+        HStack(spacing: Theme.gap) {
+            Image(systemName: "puzzlepiece.extension.fill").foregroundColor(Theme.secondary)
+            VStack(alignment: .leading, spacing: Theme.innerGap) {
+                Text("Virtual audio devices are not installed").font(.system(size: 13, weight: .medium)).foregroundColor(Theme.text)
                 Text("Install them to get \u{201C}MacMeeter Input\u{201D} and \u{201C}MacMeeter Output\u{201D}. macOS will ask for your password.")
-                    .font(.system(size: 11)).foregroundColor(Theme.dim)
+                    .font(.system(size: 12)).foregroundColor(Theme.secondary)
             }
             Spacer()
             Button(working ? "Installing…" : "Install Audio Driver") { install() }
                 .disabled(working)
         }
-        .padding(10)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Theme.panel))
+        .banner()
     }
 
     private func install() {
         working = true
         model.installDriver { working = false }
+    }
+}
+
+private extension View {
+    /// Full-width message strip, styled like a panel.
+    func banner() -> some View {
+        padding(Theme.gap)
+            .background(RoundedRectangle(cornerRadius: Theme.panelRadius).fill(Theme.panel))
+            .overlay(RoundedRectangle(cornerRadius: Theme.panelRadius).strokeBorder(Theme.hairline))
     }
 }
