@@ -8,6 +8,10 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 VERSION="$(cat VERSION)"
 BUILD="$(git rev-list --count HEAD 2>/dev/null || echo 1)"
+# Finder may resolve the layout target by volume name, so a same-named volume must not be mounted.
+for v in "/Volumes/MacMeeter $VERSION" "/Volumes/MacMeeter $VERSION "[0-9]*; do
+  [ -e "$v" ] && { echo "Eject the mounted 'MacMeeter $VERSION' volume first." >&2; exit 1; }
+done
 APP="build/MacMeeter.app"
 
 echo "==> Drivers"
@@ -49,12 +53,18 @@ tiffutil -cathidpicheck build/background.png build/background@2x.png -out "$STAG
 
 DMG="dist/MacMeeter-$VERSION.dmg"
 RW="build/MacMeeter-rw.dmg"
-MNT="$(mktemp -d /tmp/macmeeter-dmg.XXXXXX)"   # own mount point: a "MacMeeter $VERSION" volume may already be mounted
-trap 'hdiutil detach "$MNT" -force >/dev/null 2>&1 || true; rmdir "$MNT" 2>/dev/null || true' EXIT
+MNT="$(mktemp -d /tmp/macmeeter-dmg.XXXXXX)"   # own mount point, never a /Volumes path
+cleanup() {   # runs under set -e, so every step must succeed
+  if [ -n "${WATCHDOG:-}" ]; then pkill -P "$WATCHDOG" 2>/dev/null || true; kill "$WATCHDOG" 2>/dev/null || true; fi
+  if [ -n "${ATTACHED:-}" ]; then hdiutil detach "$MNT" -force >/dev/null 2>&1 || true; fi   # only ever our own image
+  rmdir "$MNT" 2>/dev/null || true
+}
+trap cleanup EXIT
 rm -f "$DMG" "$RW"
 hdiutil create -volname "MacMeeter $VERSION" -srcfolder "$STAGE" -fs HFS+ -format UDRW \
   -size "$(( $(du -sm "$STAGE" | cut -f1) + 20 ))m" "$RW" >/dev/null
 hdiutil attach "$RW" -mountpoint "$MNT" -noautoopen >/dev/null
+ATTACHED=1
 
 # Finder writes the layout to .DS_Store. A watchdog kills osascript if Finder hangs (e.g. on CI).
 osascript - "$MNT" <<'APPLESCRIPT' &
@@ -97,6 +107,7 @@ laid_out || { echo "Finder did not save the DMG layout (.DS_Store)" >&2; exit 1;
 rm -rf "$MNT/.fseventsd" "$MNT/.Trashes"
 sync
 hdiutil detach "$MNT" >/dev/null || { sleep 2; hdiutil detach "$MNT" -force >/dev/null; }   # Spotlight can hold it briefly
+ATTACHED=
 hdiutil convert "$RW" -format UDZO -imagekey zlib-level=9 -o "$DMG" >/dev/null
 rm -f "$RW"
 echo "Built $DMG"
