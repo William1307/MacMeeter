@@ -29,7 +29,7 @@
 
 | Layer | Where | Language | Notes |
 |---|---|---|---|
-| Virtual devices | `driver/build_drivers.sh` | C (BlackHole) | Pinned BlackHole release with MacMeeter names. Each driver is a visible device plus a hidden mirror. |
+| Virtual devices | `driver/build_drivers.sh` | C (BlackHole) | Pinned BlackHole release with MacMeeter names. Each driver is a visible device plus a hidden mirror. The build patches BlackHole so a sample-rate change is also requested for the hidden device; otherwise the HAL keeps its clock at 48 kHz. |
 | Mixer and DSP | `engine/src/mixer.*`, `dsp.hpp` | C++17 | Platform-independent, unit-tested on Linux and macOS. |
 | Clock domains | `engine/src/engine_core.*`, `drift_reader.hpp`, `ring_buffer.hpp` | C++17 | Rings and drift-correcting resamplers between devices. |
 | CoreAudio backend | `engine/src/backend_coreaudio.cpp` | C++17 | One IOProc per device. |
