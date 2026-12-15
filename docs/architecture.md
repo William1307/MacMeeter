@@ -81,21 +81,26 @@ outputs silence until it is back at the start fill and counts an underrun ("drop
 in the UI).
 
 A ring also waits until the devices on **both** of its sides run at their nominal rate
-(`RateWatch`): each IOProc passes its host time, and a device counts as settled once it
-delivered its nominal rate within 0.5 % over a 0.2 s block (or after 3 s at most). The
-hidden virtual devices need this. Measured after every start: the HAL runs their
+(`RateWatch`): each IOProc passes the HAL's host time of its cycle, and a device counts
+as settled once it delivered its nominal rate within 1 % over a 0.4 s block (or after
+3 s at most). A 0.4 s block cannot fail on ±2 ms of callback time jitter. While a ring
+waits, its reader keeps it trimmed to the start fill, so it starts with recent audio.
+The hidden virtual devices need this. Measured after every start: the HAL runs their
 callbacks at 48 kHz timing on a 44.1 kHz device for about 0.8 s (8.8 % fast, up to
-~60 ms ahead), pauses ~57 ms, runs 2 % fast for ~0.3 s, pauses ~13 ms, and only then
-keeps time. The average rate is right, so this is a phase excursion, not drift: a ring
-started inside it is overfilled or drained by the early callbacks and the pauses, far
-beyond what the ±0.5 % controller or the start cushion can absorb, and the HAL's rate
-scalar would not help either (it describes the fast phase, not the pause that follows).
-The likely cause is in BlackHole: a rate change asks the HAL to reconfigure only the
-visible device (`RequestDeviceConfigurationChange(..., kObjectID_Device, ...)`), so the
-HAL keeps the hidden mirror's timing at the driver's 48 kHz load-time rate and corrects
-it only at each zero time stamp (every 16384 frames). The cost is that a ring starts
-0.2 to 0.4 s after its devices settle, about 1.5 s after start for the virtual devices
-and about 0.2 s for real devices; there is no extra latency.
+~60 ms ahead), then one callback interval is 68.6 ms instead of 11.6 ms, then 2 % fast
+for ~0.3 s, then one interval of 25.1 ms, and only then it keeps time. The average rate
+is right, so this is a phase excursion, not drift: a ring started inside it is
+overfilled or drained by the early callbacks and the pauses, far beyond what the
+±0.5 % controller or the start cushion can absorb. The HAL's rate scalar would not help
+either: it describes the fast phase, not the pause that follows. The cause is in
+BlackHole: a rate change asks the HAL to reconfigure only the visible device
+(`RequestDeviceConfigurationChange(..., kObjectID_Device, ...)`), so the HAL keeps the
+hidden mirror at the driver's 48 kHz load-time rate (its rate scalar reads 1.0857 =
+48000 / 44100 once converged) and corrects the timing only at each zero time stamp
+(every 16384 frames). The cost is that a ring starts 0.4 to 0.8 s after its devices
+settle: about 1.7 s after start for the virtual devices and about 0.4 s for real
+devices. When A1 is empty, the hidden output device (B1) is the clock, so every
+non-direct ring waits for it. There is no extra latency.
 
 The tests in `engine/tests/test_main.cpp` simulate ±200 ppm drift, ±1000 and +3000 ppm
 drift with only the nominal ratio known, 44.1 → 48 kHz and 96 → 48 kHz for minutes of

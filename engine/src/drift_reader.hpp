@@ -21,7 +21,8 @@ namespace mm {
 // hidden virtual devices at the wrong rate for about a second, up to ~60 ms ahead, then
 // pauses to catch up (docs/architecture.md, Clocking); a ring started in that window is
 // drained by the pause. settled() turns true once the device delivered its nominal rate
-// (within 0.5 %) over a 0.2 s block, or after 3 s at most, and then stays true.
+// (within 1 %) over a 0.4 s block, or after 3 s at most, and then stays true. The block
+// is long enough that +-2 ms of callback time jitter cannot fail it.
 class RateWatch {
 public:
     // Not real-time safe. Call while the device's thread is not running.
@@ -54,7 +55,7 @@ public:
     bool settled() const { return settled_.load(std::memory_order_relaxed); }
 
 private:
-    static constexpr double kBlockSeconds = 0.2, kTolerance = 0.005, kGiveUpSeconds = 3.0;
+    static constexpr double kBlockSeconds = 0.4, kTolerance = 0.01, kGiveUpSeconds = 3.0;
     double rate_ = 48000, startT_ = NAN, blockT_ = NAN;
     long blockFrames_ = 0;
     std::atomic<bool> settled_{false};
@@ -87,6 +88,12 @@ public:
     // Real-time safe. Produces exactly `frames` stereo frames into out. Until mayStart,
     // a reader that has not started yet outputs silence.
     void read(float* out, int frames, bool mayStart = true) {
+        if (!primed_ && !mayStart && ring_) {
+            // Held: keep only the start fill, or the ring fills up, drops the newest audio
+            // and would start with audio from long ago.
+            const size_t have = ring_->available(), keep = size_t(2.0 * target_);
+            if (have > keep) ring_->skip(have - keep);
+        }
         if (!ring_ || frames <= 0 || (!primed_ && !mayStart)) {
             std::fill(out, out + 2 * std::max(frames, 0), 0.0f);
             return;

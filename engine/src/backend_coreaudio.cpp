@@ -174,7 +174,6 @@ struct Session {
     std::vector<float> inScratch;
     std::vector<float> outScratch;
     std::atomic<bool>* changed = nullptr;  // the backend's inUseChanged_
-    double secondsPerTick = 0;  // mach_absolute_time() units
 };
 
 // Copies the first two channels of `list` into interleaved stereo. A mono device
@@ -236,11 +235,21 @@ void writeStereo(AudioBufferList* list, const float* src, int frames) {
     }
 }
 
-OSStatus ioProc(AudioObjectID, const AudioTimeStamp*, const AudioBufferList* inData, const AudioTimeStamp*,
+// Initialised at load, so the IOProc never runs a static-init guard.
+const double kSecondsPerTick = [] {
+    mach_timebase_info_data_t tb{};
+    mach_timebase_info(&tb);
+    return double(tb.numer) / double(tb.denom) * 1e-9;
+}();
+
+OSStatus ioProc(AudioObjectID, const AudioTimeStamp* inNow, const AudioBufferList* inData, const AudioTimeStamp*,
                 AudioBufferList* outData, const AudioTimeStamp*, void* ctx) {
     Session& s = *static_cast<Session*>(ctx);
     EngineCore& core = *s.core;
-    const double now = double(mach_absolute_time()) * s.secondsPerTick;
+    // The HAL's time of this cycle (no wake-up jitter), else when we woke up.
+    const UInt64 hostTime =
+        inNow && (inNow->mFlags & kAudioTimeStampHostTimeValid) ? inNow->mHostTime : mach_absolute_time();
+    const double now = double(hostTime) * kSecondsPerTick;
     const int maxFrames = core.maxFrames();
 
     int inFrames = 0;
@@ -402,10 +411,7 @@ public:
             for (int o : sp->outputs) outCfg[size_t(o)] = {true, sp->master, sp->rate, int(sp->buffer)};
         }
         core.configure(engineRate, int(master.buffer), inCfg, outCfg);
-        mach_timebase_info_data_t tb{};
-        mach_timebase_info(&tb);
         for (auto& sp : sessions_) {
-            sp->secondsPerTick = double(tb.numer) / double(tb.denom) * 1e-9;
             sp->inScratch.assign(size_t(core.maxFrames()) * 2, 0.0f);
             sp->outScratch.assign(size_t(core.maxFrames()) * 2, 0.0f);
         }
