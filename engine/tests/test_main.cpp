@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdio>
 #include <functional>
+#include <random>
 #include <thread>
 #include <string>
 #include <vector>
@@ -435,6 +436,132 @@ TEST(engine_core_survives_device_startup) {
     }
     CHECK_NEAR(underruns, 0, 0);  // prints the count on failure
     CHECK_NEAR(gapFrames, 0, 0);
+}
+
+TEST(rate_watch_waits_for_nominal_rate) {
+    // Nominal callbacks: settled after the first 0.4 s block.
+    mm::RateWatch w;
+    w.reset(44100);
+    double t = 0;
+    for (; t < 0.35; t += 512 / 44100.0) w.tick(t, 512);
+    CHECK(!w.settled());
+    for (; t < 0.45; t += 512 / 44100.0) w.tick(t, 512);
+    CHECK(w.settled());
+    // 8.8 % fast (the HAL's 48 kHz timing on a 44.1 kHz device), or 2 % fast: not before
+    // the 3 s give-up.
+    for (double fast : {1.088, 1.02}) {
+        w.reset(44100);
+        for (t = 0; t < 2.9; t += 512 / (44100.0 * fast)) w.tick(t, 512);
+        CHECK(!w.settled());
+        for (; t < 3.1; t += 512 / (44100.0 * fast)) w.tick(t, 512);
+        CHECK(w.settled());
+    }
+    // +-2 ms of callback time jitter at the nominal rate still settles in the first block.
+    double worst = 0;
+    for (unsigned seed = 1; seed <= 500; ++seed) {
+        std::mt19937 rng(seed);
+        std::uniform_real_distribution<double> jitter(-0.002, 0.002);
+        w.reset(44100);
+        long k = 0;
+        for (; !w.settled() && k < 1000; ++k) w.tick(k * 512 / 44100.0 + jitter(rng), 512);
+        worst = std::max(worst, k * 512 / 44100.0);
+    }
+    CHECK(worst < 0.45);
+    // Unknown timing counts as settled; once settled it stays settled.
+    w.reset(44100);
+    w.tick(std::nan(""), 512);
+    CHECK(w.settled());
+    w.tick(0.0, 512);
+    w.tick(1.0, 512);
+    CHECK(w.settled());
+}
+
+// Callback times of a hidden virtual device after an engine start. measured: as the probe
+// saw it on hardware (HAL timing at 48 kHz for 70 callbacks, then a 68.6 ms pause, 27 at
+// 45 kHz, a 25.1 ms pause, then 44.1 kHz). Otherwise: 8.8 % fast for 0.55 s, 2 % fast for
+// 0.4 s, then nominal, without pauses.
+struct VirtualDeviceClock {
+    bool measured;
+    double t = 0;
+    long k = 0;
+    void advance() {
+        ++k;
+        if (measured) t += k < 70 ? 512 / 48000.0 : k == 70 ? 0.0686 : k < 98 ? 0.01137 : k == 98 ? 0.0251 : 512 / 44100.0;
+        else t += 512 / (44100.0 * (t < 0.55 ? 1.088 : t < 0.95 ? 1.02 : 1.0));
+    }
+};
+
+// Virtual input and B1 on two such devices, the clock (A1, 44.1 kHz) started 0.17 s after
+// them. Returns the underruns; gapFrames counts silent B1 frames once B1 is audible.
+unsigned runVirtualStartup(bool measured, bool passTimes, long& gapFrames) {
+    mm::EngineCore core;
+    std::array<mm::PortConfig, MM_NUM_STRIPS> in{};
+    std::array<mm::PortConfig, MM_NUM_OUTPUTS> out{};
+    in[MM_STRIP_VIRTUAL] = {true, false, 44100.0, 512};
+    out[MM_OUT_A1] = {true, true, 44100.0, 512};
+    out[MM_OUT_B1] = {true, false, 44100.0, 512};
+    core.configure(44100.0, 512, in, out);
+    std::vector<float> src(512 * 2, 0.25f), b1(512 * 2);
+    const float* noDirect[MM_NUM_STRIPS] = {nullptr, nullptr, nullptr};
+    VirtualDeviceClock virt{measured, 0.0}, dev{measured, 0.004};
+    double tClock = 0.17;
+    auto when = [&](double t) { return passTimes ? t : std::nan(""); };
+    bool audible = false;
+    gapFrames = 0;
+    while (tClock < 20.0) {
+        const double next = std::min({virt.t, dev.t, tClock});
+        if (next == virt.t) {
+            core.pushInput(MM_STRIP_VIRTUAL, src.data(), 512, when(virt.t));
+            virt.advance();
+        } else if (next == tClock) {
+            core.renderMaster(512, noDirect, when(tClock));
+            tClock += 512 / 44100.0;
+        } else {
+            core.pullOutput(MM_OUT_B1, b1.data(), 512, when(dev.t));
+            dev.advance();
+            for (int i = 0; i < 512; ++i) {  // B1 carries the virtual strip (0.25)
+                if (b1[size_t(2 * i)] > 0.2f) audible = true;
+                else if (audible && b1[size_t(2 * i)] < 0.05f) ++gapFrames;
+            }
+        }
+    }
+    return core.underruns();
+}
+
+TEST(drift_reader_starts_with_recent_audio_after_a_long_hold) {
+    // A counter goes in while the reader is held for 1.5 s, far longer than the ring
+    // holds. When it starts, it must play what was just written, not audio from before
+    // the ring filled up.
+    mm::StereoRing r;
+    const size_t target = 512 + 512 + 96;
+    r.allocate(std::max<size_t>(target * 8, 16384));  // as EngineCore does
+    mm::DriftReader rd;
+    rd.prepare(&r, 1.0, target, 4096);
+    std::vector<float> block(512 * 2), out(512 * 2);
+    long written = 0;
+    double firstPlayed = -1, latestAtStart = 0;
+    for (double t = 0; t < 2.0 && firstPlayed < 0; t += 512 / 44100.0) {
+        for (int i = 0; i < 512; ++i) block[size_t(2 * i)] = block[size_t(2 * i + 1)] = float(written + i);
+        r.write(block.data(), 512);  // on overflow the newest frames are dropped
+        written += 512;
+        rd.read(out.data(), 512, t >= 1.5);
+        if (rd.primed()) {
+            firstPlayed = out[2 * 511];  // the block's last frame (past the interpolator's start-up)
+            latestAtStart = double(written - 1);
+        }
+    }
+    CHECK(firstPlayed >= 0);
+    CHECK_NEAR(latestAtStart - firstPlayed, 2.0 * target, 512.0 + 16);  // about the start fill behind
+}
+
+TEST(engine_core_waits_out_virtual_device_start_transient) {
+    for (bool measured : {true, false}) {
+        long gaps = 0;
+        CHECK_NEAR(runVirtualStartup(measured, true, gaps), 0, 0);  // prints the count on failure
+        CHECK_NEAR(gaps, 0, 0);
+        // Without callback times the rings start inside the transient: the hardware bug.
+        CHECK(runVirtualStartup(measured, false, gaps) > 0);
+    }
 }
 
 }  // namespace

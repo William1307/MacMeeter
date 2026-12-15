@@ -20,12 +20,14 @@ void EngineCore::configure(double engineRate, int masterBuffer,
                            const std::array<PortConfig, MM_NUM_OUTPUTS>& outputs) {
     maxFrames_ = kMaxCallbackFrames;
     mixer_.prepare(engineRate, 1024);
+    masterWatch_.reset(engineRate);
     for (auto& b : stripBuf_) b.assign(size_t(maxFrames_) * 2, 0.0f);
     for (auto& b : busBuf_) b.assign(size_t(maxFrames_) * 2, 0.0f);
 
     for (int s = 0; s < MM_NUM_STRIPS; ++s) {
         Port& p = in_[size_t(s)];
         p.cfg = inputs[size_t(s)];
+        p.watch.reset(p.cfg.deviceRate);
         if (p.cfg.enabled && !p.cfg.direct) {
             // producer: input device; consumer: master.
             const double ratio = p.cfg.deviceRate / engineRate;
@@ -39,6 +41,7 @@ void EngineCore::configure(double engineRate, int masterBuffer,
     for (int o = 0; o < MM_NUM_OUTPUTS; ++o) {
         Port& p = out_[size_t(o)];
         p.cfg = outputs[size_t(o)];
+        p.watch.reset(p.cfg.deviceRate);
         if (p.cfg.enabled && !p.cfg.direct) {
             // producer: master; consumer: output device.
             const double ratio = engineRate / p.cfg.deviceRate;
@@ -51,15 +54,17 @@ void EngineCore::configure(double engineRate, int masterBuffer,
     }
 }
 
-void EngineCore::pushInput(int strip, const float* stereo, int frames) {
+void EngineCore::pushInput(int strip, const float* stereo, int frames, double hostSeconds) {
     if (strip < 0 || strip >= MM_NUM_STRIPS) return;
     Port& p = in_[size_t(strip)];
     if (!p.cfg.enabled || p.cfg.direct) return;
+    p.watch.tick(hostSeconds, frames);
     p.ring.write(stereo, size_t(frames));  // on overflow the newest audio is dropped
 }
 
-void EngineCore::renderMaster(int frames, const float* const direct[MM_NUM_STRIPS]) {
+void EngineCore::renderMaster(int frames, const float* const direct[MM_NUM_STRIPS], double hostSeconds) {
     frames = std::min(frames, maxFrames_);
+    masterWatch_.tick(hostSeconds, frames);
     float* strips[MM_NUM_STRIPS] = {nullptr, nullptr, nullptr};
     for (int s = 0; s < MM_NUM_STRIPS; ++s) {
         Port& p = in_[size_t(s)];
@@ -69,7 +74,7 @@ void EngineCore::renderMaster(int frames, const float* const direct[MM_NUM_STRIP
             if (!direct || !direct[s]) continue;
             std::memcpy(buf, direct[s], sizeof(float) * 2 * size_t(frames));
         } else {
-            p.reader.read(buf, frames);
+            p.reader.read(buf, frames, p.watch.settled() && masterWatch_.settled());
         }
         strips[s] = buf;
     }
@@ -83,14 +88,15 @@ void EngineCore::renderMaster(int frames, const float* const direct[MM_NUM_STRIP
     }
 }
 
-void EngineCore::pullOutput(int output, float* stereo, int frames) {
+void EngineCore::pullOutput(int output, float* stereo, int frames, double hostSeconds) {
     if (output < 0 || output >= MM_NUM_OUTPUTS) return;
     Port& p = out_[size_t(output)];
     if (!p.cfg.enabled || p.cfg.direct) {
         std::fill(stereo, stereo + 2 * frames, 0.0f);
         return;
     }
-    p.reader.read(stereo, frames);
+    p.watch.tick(hostSeconds, frames);
+    p.reader.read(stereo, frames, p.watch.settled() && masterWatch_.settled());
 }
 
 unsigned EngineCore::underruns() const {

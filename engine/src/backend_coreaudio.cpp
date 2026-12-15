@@ -10,6 +10,7 @@
 
 #include <CoreAudio/CoreAudio.h>
 #include <CoreFoundation/CoreFoundation.h>
+#include <mach/mach_time.h>
 
 #include <algorithm>
 #include <atomic>
@@ -234,10 +235,21 @@ void writeStereo(AudioBufferList* list, const float* src, int frames) {
     }
 }
 
-OSStatus ioProc(AudioObjectID, const AudioTimeStamp*, const AudioBufferList* inData, const AudioTimeStamp*,
+// Initialised at load, so the IOProc never runs a static-init guard.
+const double kSecondsPerTick = [] {
+    mach_timebase_info_data_t tb{};
+    mach_timebase_info(&tb);
+    return double(tb.numer) / double(tb.denom) * 1e-9;
+}();
+
+OSStatus ioProc(AudioObjectID, const AudioTimeStamp* inNow, const AudioBufferList* inData, const AudioTimeStamp*,
                 AudioBufferList* outData, const AudioTimeStamp*, void* ctx) {
     Session& s = *static_cast<Session*>(ctx);
     EngineCore& core = *s.core;
+    // The HAL's time of this cycle (no wake-up jitter), else when we woke up.
+    const UInt64 hostTime =
+        inNow && (inNow->mFlags & kAudioTimeStampHostTimeValid) ? inNow->mHostTime : mach_absolute_time();
+    const double now = double(hostTime) * kSecondsPerTick;
     const int maxFrames = core.maxFrames();
 
     int inFrames = 0;
@@ -254,9 +266,9 @@ OSStatus ioProc(AudioObjectID, const AudioTimeStamp*, const AudioBufferList* inD
         if (inFrames < frames) std::fill(s.inScratch.begin() + 2 * inFrames, s.inScratch.begin() + 2 * frames, 0.0f);
         const float* direct[MM_NUM_STRIPS] = {nullptr, nullptr, nullptr};
         for (int strip : s.inputs) direct[strip] = s.inScratch.data();
-        core.renderMaster(frames, direct);
+        core.renderMaster(frames, direct, now);
     } else {
-        for (int strip : s.inputs) core.pushInput(strip, s.inScratch.data(), inFrames);
+        for (int strip : s.inputs) core.pushInput(strip, s.inScratch.data(), inFrames, now);
     }
 
     if (outData) {
@@ -265,7 +277,7 @@ OSStatus ioProc(AudioObjectID, const AudioTimeStamp*, const AudioBufferList* inD
             if (s.master) {
                 src = core.bus(EngineCore::busForOutput(o));
             } else {
-                core.pullOutput(o, s.outScratch.data(), frames);
+                core.pullOutput(o, s.outScratch.data(), frames, now);
                 src = s.outScratch.data();
             }
             writeStereo(outData, src, frames);
