@@ -15,7 +15,7 @@
 
 </div>
 
-<!-- screenshot: docs/images/screenshot.png (added after the next hardware test) -->
+<p align="center"><img src="docs/images/screenshot.png" width="860" alt="The MacMeeter window: two hardware input strips, the virtual input strip with a 3-band equaliser, and the output section with A1, A2, B1 and the faders for buses A and B"></p>
 
 Voicemeeter is the Windows mixer that streamers, gamers and anyone on voice chat use to
 mix a microphone with system sound and send the result to Discord, OBS or Teams. It
