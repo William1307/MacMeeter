@@ -170,21 +170,22 @@ TEST(drift_reader_unity_ratio_passes_signal) {
 }
 
 // Simulates two free-running clocks: producer at rateP, consumer at rateC, each with
-// its own block size, for `seconds`. Returns underruns and checks the fill stays bounded.
-struct DriftResult { unsigned underruns; size_t maxFill; size_t minFillAfterWarmup; double ratio; };
+// its own block size, for `seconds`. The reader is told baseRatio (the nominal rates;
+// default: the true ratio), so with a nominal ratio the integral has to learn the drift.
+struct DriftResult { unsigned underruns; size_t maxFill; size_t minFillAfterWarmup; double ratio; double lateFill; };
 
-DriftResult simulateDrift(double rateP, double rateC, int blockP, int blockC, double seconds) {
+DriftResult simulateDrift(double rateP, double rateC, int blockP, int blockC, double seconds, double baseRatio = 0) {
     mm::StereoRing r;
     r.allocate(32768);
     mm::DriftReader rd;
     const size_t target = size_t(blockP + blockC * rateP / rateC + 96);
-    rd.prepare(&r, rateP / rateC, target, 8192);
+    rd.prepare(&r, baseRatio > 0 ? baseRatio : rateP / rateC, target, 8192);
     std::vector<float> pbuf(size_t(blockP) * 2, 0.25f), cbuf(size_t(blockC) * 2);
     double tP = 0, tC = 0;
     const double dtP = blockP / rateP, dtC = blockC / rateC;
-    DriftResult res{0, 0, size_t(-1), 0};
-    double ratioSum = 0;
-    long ratioCount = 0;
+    DriftResult res{0, 0, size_t(-1), 0, 0};
+    double ratioSum = 0, fillSum = 0;
+    long ratioCount = 0, fillCount = 0;
     while (tP < seconds || tC < seconds) {
         if (tP <= tC) { r.write(pbuf.data(), size_t(blockP)); tP += dtP; }
         else {
@@ -195,10 +196,12 @@ DriftResult simulateDrift(double rateP, double rateC, int blockP, int blockC, do
                 res.maxFill = std::max(res.maxFill, r.available());
                 res.minFillAfterWarmup = std::min(res.minFillAfterWarmup, r.available());
             }
+            if (tC > seconds - 30) { fillSum += rd.smoothedFill(); ++fillCount; }
         }
     }
     res.underruns = rd.underruns();
     res.ratio = ratioSum / double(std::max(ratioCount, 1L));  // mean over the second half
+    res.lateFill = fillSum / double(std::max(fillCount, 1L)) / double(target);  // last 30 s, 1 = on target
     return res;
 }
 
@@ -208,7 +211,19 @@ TEST(drift_reader_tracks_fast_and_slow_clocks) {
         auto res = simulateDrift(48000.0 * (1 + ppm * 1e-6), 48000.0, 512, 256, 120.0);
         CHECK(res.underruns == 0);
         CHECK(res.maxFill < 3000);
+        CHECK(res.minFillAfterWarmup >= 96);  // after a read: the jitter margin is never eaten
         CHECK_NEAR(res.ratio, 1 + ppm * 1e-6, 2e-4);  // 2e-4 = 0.35 cent, inaudible
+    }
+}
+
+TEST(drift_reader_learns_large_drift_from_nominal_ratio) {
+    // Told only the nominal ratio (1.0), the integral must learn +-1000 ppm (5x the worst
+    // crystal) and bring the fill back to target, without dropouts.
+    for (double ppm : {-1000.0, 1000.0}) {
+        auto res = simulateDrift(48000.0 * (1 + ppm * 1e-6), 48000.0, 512, 256, 300.0, 1.0);
+        CHECK_NEAR(res.underruns, 0, 0);
+        CHECK_NEAR(res.lateFill, 1.0, 0.1);
+        CHECK_NEAR(res.ratio, 1 + ppm * 1e-6, 2e-4);
     }
 }
 

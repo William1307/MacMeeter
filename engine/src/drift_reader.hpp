@@ -37,6 +37,7 @@ public:
         frac_ = 0.0;
         fillEma_ = target_;
         integ_ = 0.0;
+        settleFrames_ = 0.0;
         for (auto& f : h_) f[0] = f[1] = 0.0f;
     }
 
@@ -48,10 +49,11 @@ public:
         }
         const double fill = double(ring_->available());
 
-        if (!primed_) {
-            // (Re)start with twice the target: devices deliver bursts and late cycles
-            // while they start, far beyond steady-state jitter. The controller then
-            // eases the extra away. Older audio beyond that is pre-roll nobody heard.
+        // (Re)start with twice the target: devices deliver bursts and late cycles while
+        // they start, far beyond steady-state jitter, and a consumer stall (fill far above
+        // target) is just as irregular. Older audio beyond that is dropped. The controller
+        // then eases the extra away.
+        if (!primed_ || fill > target_ * 3.0 + 64.0) {
             const double startFill = 2.0 * target_;
             if (fill < startFill) {
                 std::fill(out, out + 2 * frames, 0.0f);
@@ -60,20 +62,17 @@ public:
             ring_->skip(size_t(fill - startFill));
             primed_ = true;
             fillEma_ = startFill;
-            integ_ = 0.0;
-        } else if (fill > target_ * 3.0 + 64.0) {
-            // Latency crept far above target (e.g. after a consumer stall): jump back.
-            ring_->skip(size_t(fill - target_));
-            fillEma_ = target_;
-            integ_ = 0.0;
+            // Integral held while the P term drains the cushion (it would wind up and
+            // undershoot): until the fill is near target, at most 3 P time constants.
+            settleFrames_ = 3.0 * target_ / (base_ * kKp);
+            // integ_ keeps the drift learned before an underrun or stall.
         }
 
         // PI controller on the smoothed fill level.
         fillEma_ += 0.02 * (double(ring_->available()) - fillEma_);
         const double err = std::clamp((fillEma_ - target_) / target_, -1.0, 1.0);
-        // The integral only cancels clock drift (small errors). Integrating the large
-        // error of the start cushion would wind it up and undershoot the target later.
-        if (std::fabs(err) < 0.25)
+        if (settleFrames_ > 0) settleFrames_ = err < 0.25 ? 0.0 : settleFrames_ - frames;
+        if (settleFrames_ <= 0)
             integ_ = std::clamp(integ_ + err * kKiPerFrame * frames, -kMaxAdjust, kMaxAdjust);
         const double adjust = std::clamp(err * kKp + integ_, -kMaxAdjust, kMaxAdjust);
         ratio_ = base_ * (1.0 + adjust);
@@ -133,17 +132,17 @@ public:
 
 private:
     // Proportional gain: with fill error e (relative to target) the ratio moves by
-    // kKp * e, which closes the gap with a time constant of target / (rate * kKp),
-    // about 10 s at 48 kHz. The slow integral removes the remaining offset that a
-    // constant clock difference would otherwise leave (integral time about 40 s).
+    // kKp * e, which closes the gap with a time constant of target / (base * kKp)
+    // consumer frames, about 10 s at 48 kHz. The slow integral removes the remaining
+    // offset that a constant clock difference would otherwise leave (about 40 s).
     static constexpr double kKp = 0.002;
     static constexpr double kKiPerFrame = 1.0e-9;
-    static constexpr double kMaxAdjust = 0.005;  // +-0.5 %, far above real clock drift
+    static constexpr double kMaxAdjust = 0.005;  // +-0.5 %; drift is learned without dropouts up to ~+-1000 ppm
 
     StereoRing* ring_ = nullptr;
     std::vector<float> scratch_;
     double base_ = 1.0, ratio_ = 1.0, target_ = 512.0;
-    double frac_ = 0.0, fillEma_ = 0.0, integ_ = 0.0;
+    double frac_ = 0.0, fillEma_ = 0.0, integ_ = 0.0, settleFrames_ = 0.0;
     float h_[4][2] = {};
     bool primed_ = false;
     std::atomic<double> publishedRatio_{1.0};
