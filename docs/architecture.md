@@ -98,7 +98,9 @@ BlackHole: a rate change asked the HAL to reconfigure only the visible device
 hidden mirror at the rate it had when the driver loaded (48 kHz by default; its rate
 scalar read 1.0857 = 48000 / 44100 once converged) and corrected the timing only at
 each zero time stamp (every 16384 frames). The driver build now patches this (see the
-"Virtual devices" row in [Layers](#layers) and `driver/build_drivers.sh`). `RateWatch`
+"Virtual devices" row in [Layers](#layers) and `driver/build_drivers.sh`); with patched
+drivers the hidden devices keep 11.4 to 11.8 ms callback intervals from the first callback
+at 44.1 kHz / 512 frames, with a rate scalar of 1.0 (measured on 3 of 3 starts). `RateWatch`
 stays as a safety net for drivers built before the patch and for any device with a
 similar start-up transient. The cost is that a ring starts 0.4 to 0.8 s after its devices
 settle: about 1.7 s after start for the virtual devices and about 0.4 s for real
