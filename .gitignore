@@ -5,3 +5,4 @@
 /.swiftpm/
 *.xcodeproj/xcuserdata/
 Package.resolved
+/.claude/
